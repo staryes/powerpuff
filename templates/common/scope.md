@@ -91,3 +91,5 @@ Pi enforces role/contract whitelists and global protected paths. This section ca
 - change public API
 
 ## Notes
+
+<!-- ASSUMPTION: <anything assumed that the brief and plan do not state> - one per line, so the plan reviewer can challenge it. -->

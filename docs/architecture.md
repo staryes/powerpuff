@@ -14,16 +14,29 @@
 
 ## Main flow
 
-User and Motoko agree direction -> Misato drafts a coarse plan -> Blossom creates each task contract and may challenge the split -> Misato incorporates that feedback -> Motoko reviews the whole assembled plan and every contract -> Misato executes Bubbles/Buttercup cycles autonomously.
+User and Motoko agree direction (grill) -> Misato drafts a coarse plan -> Blossom creates each task contract and may challenge the split -> Misato incorporates that feedback -> a goldfish reads the assembled plan without the conversation -> Motoko reviews the whole assembled plan and every contract -> Misato executes Bubbles/Buttercup cycles autonomously.
 
 Blossom is not a documentation clerk: she can return `contract` findings when decomposition hides dependencies or prevents a consistent testable contract. Misato fixes the split, Blossom fixes the contracts. Requirement decisions return to the user; architecture/security decisions return to Motoko and the user when required.
 
 Motoko is the normal user-facing owner but not a relay for every tool result. Children report bounded summaries and durable evidence. Ordinary implementation retries do not need repeated commander approval. Material boundaries, dependencies, contracts or risks require a new plan review.
 
+## Grill and goldfish
+
+Two failure modes share one cause: a decision that exists only in someone's head. Before planning it is in the user's head; after planning it is in the commander's context.
+
+**Grill** (`templates/common/grill.md`) empties the first. Commander Motoko interviews the user in rounds: every open decision that would change the plan and is the user's to make, each with a recommended answer. Facts she looks up herself. The result is `brief.md` (Decisions / Non-goals / Assumptions / Open questions), confirmed by the user. Stopping early turns open decisions into written assumptions, never silent ones.
+
+**Elephant and goldfish** empties the second. The commander is the elephant: she remembers the conversation, so her memory fills whatever the page leaves out and she cannot review the plan as its readers will meet it. Every child is a fresh process that reads files, so workers are goldfish by construction; a guess they must make is a finding for its owner, not a gap to fill. The plan review adds a dedicated one: `powerpuff_inspect_plan` launches an isolated Motoko reviewer with the snapshot and no conversation, and returns its verdict to the commander. It is the same leaf that gates direct Misato entry.
+
+In commander entry the goldfish verdict is evidence, not authority: the commander decides, and may approve over a `revise` only by answering each finding from the artifacts. An answer that exists only in the conversation confirms the finding; it goes into `brief.md`, which changes the digest and requires a new inspect. Dispatch `task` strings are routing notes for the same reason: downstream roles never see them.
+
+A goldfish shares Motoko's model, so it removes context blind spots, not model blind spots. It does not replace Buttercup or tests. Lily has no goldfish; the user reads her whole task in `/lily-execute`.
+
 ## Runtime topology
 
 ```text
 Motoko root (GPT) -> Misato child (Mistral) -> Blossom / Bubbles / Buttercup leaf (Mistral)
+                 -> Motoko goldfish leaf (GPT, inside every plan inspect)
                  -> Holo advisory leaf (GPT, optional)
 
 Direct Misato root (Mistral) -> Blossom / Bubbles / Buttercup leaf
@@ -43,12 +56,12 @@ Each batch lives at `kotodute/plans/<batch>/`:
 - `brief.md`: user/Motoko direction, seeded by the runtime; Motoko may refine while planning.
 - `plan.json`: Misato's topologically ordered tasks (id, outcome goal, lane, dependsOn).
 - `tasks/<task>/scope.md`: Blossom's detailed contract.
-- `review.json`: runtime-generated Motoko decision audit, never restored as a permission token.
+- `review.json`: runtime-generated Motoko decision audit, including the goldfish verdict in commander entry; never restored as a permission token.
 - Role `*-handoff.koto`: runtime-generated structured completion records.
 
 Scopes require goal, I/O, verification items, bounded allowed paths, reviewer paths/commands. Machine-readable lists occupy fenced blocks; prose stays outside. Direct/fast/full remain verification-depth choices, not permission bypasses. This edition validates reused direct contracts through Blossom and always requires Buttercup before marking the task complete.
 
-`powerpuff_inspect_plan` snapshots the brief, plan and every scope. `powerpuff_decide` binds approval to that digest. Execution checks the same hashes before dispatch and during guarded tools. Each commander approval allows one Misato execution delegation. Restart/reload loses grants and returns to planning. Any old approval file or state text is evidence only.
+`powerpuff_inspect_plan` snapshots the brief, plan and every scope, then runs the goldfish reviewer on that snapshot; without its receipt there is nothing to decide on. `powerpuff_decide` binds approval to that digest. Execution checks the same hashes before dispatch and during guarded tools. Each commander approval allows one Misato execution delegation. Restart/reload loses grants and returns to planning. Any old approval file or state text is evidence only.
 
 Direct Misato cannot call decide. `powerpuff_submit_plan` snapshots first, launches an isolated Motoko reviewer, verifies its structured decision and checks unchanged hashes before enabling execution.
 

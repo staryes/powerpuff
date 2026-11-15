@@ -5,7 +5,7 @@
 ## 角色與流程
 
 ```text
-你 ↔ 素子：目標、取捨、邊界
+你 ↔ 素子：目標、取捨、邊界（grill：一輪一輪問完只有你能決定的事，寫進 brief）
        ↓
      美里：粗切任務、依賴、lane
        ↓
@@ -13,7 +13,9 @@
        ↓
      美里：整合計畫
        ↓
-     素子：審查整體計畫與所有契約
+     金魚：沒看過對話的獨立素子，只讀 brief／計畫／契約，列出沒寫出來的假設
+       ↓
+     素子：審查整體計畫與所有契約，逐條回應金魚的發現
        ↓
      美里：泡泡實作 → 毛毛獨立驗證 → 普通實作退件循環
        ↓
@@ -53,6 +55,8 @@ pi --approve
 ```
 
 `/ppg-run` 切換主 session 至素子；她派出 Mistral 美里，後者可再派花花／泡泡／毛毛。每個 child 是獨立 Pi process。工具層只允許固定派遣樹，不能靠自填 requester 冒充角色。
+
+派工前素子會先 grill 你（[templates/common/grill.md](templates/common/grill.md)）：每輪把當下問得出來、且會改變計畫的決定一次問完，每題附她的建議答案；查得到的事實她自己查，不問你。沒有待決定的事就不問。你隨時可以說「夠了」，剩下沒決定的會以 Assumptions 寫進 `brief.md`，而不是留在她腦中。
 
 ### 美里直達入口
 
@@ -96,6 +100,7 @@ Skill 是角色說明，**單獨 `/skill:ppg-*` 不會啟用權限防護**。必
 - `kotodute/plans/<batch>/plan.json`：美里擁有，task id、goal、lane、dependsOn，拓樸排序。
 - `tasks/<id>/scope.md`：花花擁有，明確 I/O、驗證、allowed/denied paths、executor/reviewer commands。
 - 素子 `powerpuff_inspect_plan` → 閱讀每份契約 → `powerpuff_decide`。
+- 大象與金魚：素子聽過整段對話（大象），看不出文件漏寫了什麼。`powerpuff_inspect_plan` 會先派出一個沒看過對話的獨立素子（金魚），只讀 brief／plan／scope 並回報下游得用猜的地方。金魚的結論是證據不是核准：素子仍須自己裁決，但只能用文件回應；答案只存在於對話裡，就代表該補進 `brief.md` 後重審。每次 inspect 多一次 GPT child 呼叫，金魚失敗則無法核准。
 - Runtime 綁定 brief／plan／scope 的 SHA-256；變更後必須重審。`review.json` 是稽核紀錄，不是可重播的權限 token。
 - `powerpuff_finish` 產生角色 Koto 與結構化結果。只有毛毛的 approved receipt 能完成正式任務；美里不能自報取代它。
 - `implementation` 在契約內重試；`contract`、`requirement`、`architecture-security`、`human-only` 必須停止並回到正確 owner。

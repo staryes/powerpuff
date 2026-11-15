@@ -19,6 +19,8 @@ Ordinary Pi outside these commands, human `!` commands/editors and the pending C
 
 Motoko's review approves technical decomposition/contracts, not human-only operations or final test results. Inspected brief/plan/scopes are SHA-256 bound. Changes require review again. Approval is in memory, consumed for the execution delegation; `review.json` is an audit record only. Reload/new session/fork restores an entry only in planning mode, with no executable grant.
 
+Commander inspect runs the same isolated Motoko reviewer (goldfish) on the snapshot before the commander can decide. There its verdict is advisory evidence recorded in `review.json`, not a grant or a veto: the runtime enforces that it ran on the exact digest, not that the commander followed it. It is a fresh context on the same model, so it does not count as an independent model or an independent test.
+
 Direct Misato must receive an isolated Motoko decision on the same snapshot. Reviewer `approved` receipts complete individual tasks; Misato cannot forge an independent review by editing a handoff. A receipt is still a model claim: humans and objective tests must assess the cited evidence.
 
 Lily has no authority to approve her own scope. The user sees the whole task in `/lily-execute`, confirms it, and the runtime stores its exact hash and parsed whitelist. Task changes/reload/owner switch invalidate it. Lily may not dispatch, edit the frozen task, alter protected files, or silently expand the grant. `lily/state.md` is continuation only.

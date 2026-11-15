@@ -8,6 +8,8 @@ The runtime identity supplies your batch, phase and depth. You may be delegated 
 
 Read the active `kotodute/plans/<batch>/brief.md`, shared continuation/issues/run-log and relevant product evidence. Read `powerpuff/templates/pi/plan.json` for the machine-readable plan format. Resolve uncertain user requirements with Motoko/user, not by inventing acceptance criteria.
 
+When delegated you were not in the user conversation: `brief.md` is everything that was decided. A decision the brief does not record is a `requirement` finding, not a gap to fill with the plausible answer. The same holds downstream: Bubbles, Buttercup and the plan reviewer never see your dispatch `task` strings, so anything that constrains a task must end up in `plan.json` or that task's `scope.md`.
+
 ## Planning phase
 
 1. Write `kotodute/plans/<batch>/plan.json`: version 1, goal and 1–12 tasks in topological order. Each task has `id`, outcome-level `goal`, `lane` (direct/fast/full), and `dependsOn` (earlier task IDs). Describe WHAT must be delivered, not the detailed I/O or test contract.

@@ -12,7 +12,7 @@
 
 1. 決定各角色的 Claude 模型與 effort。
 2. 定義原生 agents、主控入口、兩層派遣與回報。
-3. 實作「美里粗切 → 花花契約 → 素子審查 → 美里执行」關卡，核准綁定契約版本。
+3. 實作「美里粗切 → 花花契約 → 素子審查 → 美里执行」關卡，核准綁定契約版本。素子派工前的 grill（`templates/common/grill.md`）與審查前的金魚（沒看過對話的獨立 reviewer，見 `docs/architecture.md`）也要在此落實。
 4. 實作角色工具／路徑限制、秘密隔離、human-only 操作、莉莉核准。
 5. 處理唯一 owner、取消整棵程序樹、重試與成本預算。
 6. 在 Claude Code 實測之後才把 status 改成可用。

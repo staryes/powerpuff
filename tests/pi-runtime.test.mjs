@@ -76,8 +76,29 @@ test('commander execution requires review, rejects mutations and consumes approv
   await h.tool('powerpuff_decide', { verdict: 'approve', digest: next.details.digest, rationale: 'reviewed again' });
   await h.tool('powerpuff_dispatch', { role: 'misato', phase: 'execute', task: 'run' });
   await assert.rejects(h.tool('powerpuff_dispatch', { role: 'misato', phase: 'execute', task: 'replay' }), /review/);
-  assert.equal(h.launches.length, 2);
+  assert.deepEqual(h.launches.map(l => `${l.role}/${l.phase}`), ['misato/plan', 'motoko/review', 'motoko/review', 'misato/execute']);
   assert.ok(h.guard('write', { path: 'src/a.js' }).block);
+});
+test('commander inspect runs an isolated goldfish; its verdict is advisory, its absence fails closed', async t => {
+  const root = setup(t), h = await harness(root, { verdict: 'revise' }); t.after(h.stop);
+  await h.command('ppg-run', 'fixture');
+  await h.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
+  const batch = h.launches[0].batch;
+  const inspect = await h.tool('powerpuff_inspect_plan');
+  const fish = h.launches.at(-1);
+  assert.deepEqual([fish.role, fish.phase, fish.depth, fish.snapshot.digest], ['motoko', 'review', 1, inspect.details.digest]);
+  assert.equal(inspect.details.goldfish.verdict, 'revise');
+  // A goldfish revise never grants execution by itself, and never removes the commander's decision.
+  await assert.rejects(h.tool('powerpuff_dispatch', { role: 'misato', phase: 'execute', task: 'run' }), /review/);
+  await h.tool('powerpuff_decide', { verdict: 'approve', digest: inspect.details.digest, rationale: 'each finding answered from the brief' });
+  const record = JSON.parse(fs.readFileSync(path.join(root, policy.batchDir(batch), 'review.json'), 'utf8'));
+  assert.deepEqual([record.verdict, record.goldfish.verdict], ['approve', 'revise']);
+  await h.command('ppg-stop');
+  const broken = await harness(root, { runner: async id => { if (id.role === 'motoko') throw new Error('reviewer unavailable'); assemble(root, id.batch); return { receipt: receipt('ready'), cost: 0 }; } }); t.after(broken.stop);
+  await broken.command('ppg-run', 'fixture');
+  await broken.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
+  await assert.rejects(broken.tool('powerpuff_inspect_plan'), /reviewer unavailable/);
+  await assert.rejects(broken.tool('powerpuff_decide', { verdict: 'approve', digest: inspect.details.digest, rationale: 'skip the goldfish' }), /Inspect/);
 });
 test('direct Misato cannot self-review; isolated Motoko grants execution', async t => {
   const root = setup(t), h = await harness(root); t.after(h.stop);

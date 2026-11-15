@@ -16,6 +16,8 @@ Define:
 
 This includes negative cases, hidden dependencies, shared interfaces and assumptions that would otherwise force Bubbles to guess. Explanatory prose belongs outside machine-readable fenced lists.
 
+Write for readers without your context: Bubbles, Buttercup and the plan reviewer see this file, not Misato's dispatch message or your reasoning. What is not written here does not exist for them. If you had to assume something the brief and plan do not state, record it under Notes as `ASSUMPTION: ...` so the reviewer can challenge it; if it changes behaviour the user would care about, stop with a `requirement` finding instead.
+
 ## Right to reject decomposition
 
 If the split is unsound, give Misato evidence and a proposed correction. If requirements are undecided, stop for Motoko/user; if architecture must change, escalate rather than inventing a local workaround. You cannot change confirmed product requirements, OpenSpec or implementation.

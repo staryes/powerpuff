@@ -61,6 +61,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   let lock: { root: string; token: string } | undefined;
   let busy = false, finished = false, calls = 0, spent = 0;
   let pending: Snapshot | undefined;
+  let goldfish: Decision | undefined;
   let approved: Snapshot | undefined = identity?.snapshot;
   const completed = new Set<string>();
   const implementation = new Set<string>();
@@ -193,6 +194,15 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     }
   }
 
+  // Goldfish: a fresh Motoko context that sees the persisted snapshot, never the conversation.
+  async function goldfishReview(id: Identity, snapshot: Snapshot, ctx: any, signal?: AbortSignal, onUpdate?: (result: any) => void) {
+    const reviewer: Identity = { root: id.root, role: "motoko", phase: "review", depth: 1, batch: snapshot.batch, snapshot };
+    const result = await launch(reviewer, `Review plan and every scope in ${batchDir(snapshot.batch)}. Digest: ${snapshot.digest}. Evaluate dependencies, boundaries, risk, lane and testability, and list every unstated assumption a worker would have to guess. Call powerpuff_decide with that digest. Do not implement.`, ctx, signal, onUpdate);
+    if (!result.decision || result.decision.digest !== snapshot.digest) throw new Error("No matching Motoko review receipt");
+    assertSnapshot(id.root, snapshot);
+    return { decision: result.decision, cost: result.cost };
+  }
+
   pi.registerTool({
     name: "powerpuff_dispatch", label: "Powerpuff Dispatch",
     description: "Dispatch only along Motoko -> Misato -> workers. Planning and execution are separate; execution requires reviewed immutable contracts. Sequential only. Output capped at 24K characters.",
@@ -242,13 +252,16 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
 
   pi.registerTool({
     name: "powerpuff_inspect_plan", label: "Inspect Plan",
-    description: "Motoko: capture the assembled plan and Blossom contracts before reviewing. Returns exact files and digest. Read every listed contract before deciding.",
+    description: "Motoko: capture the assembled plan and Blossom contracts before reviewing. Runs an isolated goldfish reviewer that has not seen the conversation, then returns exact files, digest and its findings. Read every listed contract before deciding.",
     parameters: Type.Object({}),
-    async execute() {
+    async execute(_call, _params, signal, onUpdate, ctx) {
       const id = active(); idle();
       if (id.role !== "motoko" || id.depth !== 0 || !id.batch) throw new Error("Commander only");
-      approved = undefined; pending = snapshotPlan(id.root, id.batch);
-      return output(JSON.stringify({ plan: pending.plan, files: Object.keys(pending.hashes), digest: pending.digest }, null, 2), { digest: pending.digest });
+      approved = undefined; pending = undefined;
+      const snapshot = snapshotPlan(id.root, id.batch);
+      const result = await goldfishReview(id, snapshot, ctx, signal, onUpdate);
+      pending = snapshot; goldfish = result.decision; // Advisory evidence; the commander still decides.
+      return output(JSON.stringify({ plan: pending.plan, files: Object.keys(pending.hashes), digest: pending.digest, goldfish }, null, 2), { digest: pending.digest, goldfish, cost: result.cost });
     },
   });
   pi.registerTool({
@@ -264,7 +277,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       const decision: Decision = { verdict: params.verdict, rationale: params.rationale, digest: review.digest };
       if (id.depth === 0) { approved = params.verdict === "approve" ? review : undefined; pending = undefined; }
       else finished = true;
-      writeRecord(id.root, `${batchDir(review.batch)}/review.json`, JSON.stringify({ ...decision, reviewer: "motoko", model: settings.roles.motoko.model }, null, 2) + "\n");
+      writeRecord(id.root, `${batchDir(review.batch)}/review.json`, JSON.stringify({ ...decision, reviewer: "motoko", model: settings.roles.motoko.model, ...(id.depth === 0 ? { goldfish } : {}) }, null, 2) + "\n");
       return { ...output(`Plan ${params.verdict}: ${params.rationale}`, { decision }), ...(id.depth > 0 ? { terminate: true } : {}) };
     },
   });
@@ -277,10 +290,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       if (id.role !== "misato" || id.depth !== 0 || !id.batch) throw new Error("Direct Misato entry only");
       approved = undefined;
       const snapshot = snapshotPlan(id.root, id.batch);
-      const reviewer: Identity = { root: id.root, role: "motoko", phase: "review", depth: 1, batch: id.batch, snapshot };
-      const result = await launch(reviewer, `Review plan and every scope in ${batchDir(id.batch)}. Digest: ${snapshot.digest}. Evaluate dependencies, boundaries, risk, lane and testability. Call powerpuff_decide with that digest. Do not implement.`, ctx, signal, onUpdate);
-      if (!result.decision || result.decision.digest !== snapshot.digest) throw new Error("No matching Motoko review receipt");
-      assertSnapshot(id.root, snapshot);
+      const result = await goldfishReview(id, snapshot, ctx, signal, onUpdate);
       if (result.decision.verdict === "approve") { approved = snapshot; id.phase = "execute"; id.snapshot = snapshot; }
       else { id.phase = "plan"; id.snapshot = undefined; }
       activateTools();
