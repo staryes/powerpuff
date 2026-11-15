@@ -68,6 +68,21 @@ pi --approve
 
 美里整合花花契約後，仍須經 `powerpuff_submit_plan` 叫出獨立 GPT 素子審查；美里不能自行放行。
 
+#### Headless（給 supervisor 用）
+
+```bash
+pi -p --approve --ppg-misato --ppg-status .agent/status "依 tasks/foo.md 完成任務"
+```
+
+prompt 本身就是任務（`pi -p "/ppg-misato …"` 不行：print mode 在指令 handler 返回後就結束，排進去的 turn 不會跑）。審查與執行的關卡跟互動版相同，差別只有：
+
+- 沒有人能回答問題。缺少只有使用者能決定的事時，美里以 `powerpuff_finish(status="blocked")` 加 requirement finding 結束，不猜。
+- 根美里多一個 `powerpuff_finish`，用 receipt 收尾；`--ppg-status` 指定的檔案第一行是 `working|blocked|done`，第二行是目前步驟或卡住的原因。
+- 入口失敗（模型不存在、owner lock 被占）時 fail closed：prompt 不會被當成一般 Pi turn 執行。
+- 不 commit、不勾 checklist；成果留在工作目錄等人看。
+
+要平行跑多個批次，就各開一個 git worktree 並在裡面 `ppg attach`（clone 要複製，不能 symlink）。Emacs 的 `yuri-agent-spawn` 用 `ppg-misato` profile 就是這樣做的。
+
 ### 莉莉輕量入口
 
 ```text

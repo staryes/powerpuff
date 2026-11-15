@@ -28,19 +28,20 @@ function assemble(root, batch, tasks = [{ id: 'one', goal: 'fix', lane: 'full', 
   for (const task of tasks) { const p = path.join(root, policy.scopePath(batch, task.id)); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, scope); }
 }
 async function harness(root, options = {}) {
-  const events = new Map(), tools = new Map(), commands = new Map(), entries = [...(options.entries || [])], notes = [], launches = [];
+  const events = new Map(), tools = new Map(), commands = new Map(), entries = [...(options.entries || [])], notes = [], launches = [], sent = [];
   let activeTools = ['read', 'write', 'bash', 'mcp'];
   const api = {
     on: (name, fn) => events.set(name, fn), registerTool: tool => tools.set(tool.name, tool), registerCommand: (name, command) => commands.set(name, command),
     getActiveTools: () => activeTools, setActiveTools: tools => { activeTools = tools; },
-    setModel: async () => true, setThinkingLevel: () => {}, sendUserMessage: () => {},
+    setModel: async () => true, setThinkingLevel: () => {}, sendUserMessage: text => sent.push(text),
+    registerFlag: () => {}, getFlag: name => options.flags?.[name],
     appendEntry: (customType, data) => entries.push({ type: 'custom', customType, data }),
   };
   const ctx = { cwd: root, hasUI: true, isIdle: () => true, sessionManager: { getBranch: () => entries },
     ui: { notify: text => notes.push(text), confirm: async () => options.confirm !== false },
     modelRegistry: { find: () => options.missingModel ? undefined : {}, hasConfiguredAuth: () => !options.missingAuth },
   };
-  const context = vm.createContext({ ...policy, fs, path, randomUUID,
+  const context = vm.createContext({ ...policy, fs, path, randomUUID, console: { error: text => notes.push(text) },
     Type: new Proxy({}, { get: () => () => ({}) }),
     process: { env: options.child ? { PPG_CHILD: '1', PPG_CONTEXT: JSON.stringify(options.child) } : {}, cwd: () => root, pid: process.pid },
     AbortController,
@@ -56,7 +57,8 @@ async function harness(root, options = {}) {
   vm.runInContext(js, context); context.extension(api);
   await events.get('session_start')?.({}, ctx);
   return {
-    events, tools, commands, entries, notes, launches, ctx,
+    events, tools, commands, entries, notes, launches, sent, ctx,
+    input: (text, source = 'interactive') => events.get('input')({ text, source }, ctx),
     command: (name, text = '') => commands.get(name).handler(text, ctx),
     tool: (name, params = {}, signal) => tools.get(name).execute('test-call', params, signal, undefined, ctx),
     guard: (toolName, input = {}) => events.get('tool_call')({ toolName, input }),
@@ -111,6 +113,46 @@ test('direct Misato cannot self-review; isolated Motoko grants execution', async
   await h.tool('powerpuff_dispatch', { role: 'bubbles', phase: 'execute', taskId: 'one', task: 'run' });
   await h.tool('powerpuff_dispatch', { role: 'buttercup', phase: 'execute', taskId: 'one', task: 'review' });
   await assert.rejects(h.tool('powerpuff_dispatch', { role: 'bubbles', phase: 'execute', taskId: 'one', task: 'replay' }), /already approved/);
+});
+test('headless Misato entry takes the prompt as the task, mirrors status and fails closed', async t => {
+  const flags = { 'ppg-misato': true, 'ppg-status': '.agent/status' };
+  const root = setup(t), h = await harness(root, { flags }); t.after(h.stop);
+  const status = () => fs.readFileSync(path.join(root, '.agent/status'), 'utf8').split('\n');
+  const kickoff = await h.input('do the fixture task');
+  assert.equal(kickoff.action, 'transform');
+  assert.match(kickoff.text, /Task: do the fixture task[\s\S]*headless/);
+  assert.equal(h.sent.length, 0, 'print mode exits before a queued kick-off would run');
+  assert.equal(await h.input('follow-up'), undefined, 'only the first prompt is an entry');
+  const batch = h.entries.at(-1).data.batch; assemble(root, batch);
+  assert.match(fs.readFileSync(path.join(root, policy.batchDir(batch), 'brief.md'), 'utf8'), /do the fixture task[\s\S]*Headless run/);
+  assert.deepEqual(status().slice(0, 2), ['working', 'misato planning']);
+  assert.ok(h.guard('write', { path: 'src/a.js' }).block, 'the role guard is active before the first turn');
+  assert.equal(h.guard('powerpuff_finish'), undefined, 'a headless root reports through a receipt');
+  await assert.rejects(h.tool('powerpuff_finish', receipt('ready')), /powerpuff_submit_plan/);
+  await h.tool('powerpuff_submit_plan');
+  await h.tool('powerpuff_dispatch', { role: 'bubbles', phase: 'execute', taskId: 'one', task: 'run' });
+  assert.deepEqual(status().slice(0, 2), ['working', 'bubbles execute one (0/1 tasks approved)']);
+  await h.tool('powerpuff_dispatch', { role: 'buttercup', phase: 'execute', taskId: 'one', task: 'review' });
+  await h.tool('powerpuff_finish', { ...receipt('completed'), summary: 'all\ntasks approved' });
+  assert.deepEqual(status().slice(0, 2), ['done', 'all tasks approved Next: continue']);
+  await h.stop();
+  const stuck = await harness(root, { flags }); t.after(stuck.stop);
+  await stuck.input('needs a decision');
+  await stuck.tool('powerpuff_finish', { ...receipt('blocked'), evidence: [], findings: [{ type: 'requirement', description: 'which API?' }], next: 'user decides' });
+  assert.equal(status()[0], 'blocked');
+  await stuck.stop();
+  // Without the flag a prompt is just a prompt; with it, a failed entry must not fall through to an unguarded turn.
+  const plain = await harness(root); t.after(plain.stop);
+  assert.equal(await plain.input('hello'), undefined);
+  assert.equal(plain.guard('write', { path: 'src/a.js' }), undefined);
+  await plain.command('ppg-misato', 'fixture');
+  assert.match(plain.guard('powerpuff_finish').reason, /not available/, 'interactive direct entry is unchanged');
+  await plain.stop();
+  const broken = await harness(root, { flags, missingModel: true }); t.after(broken.stop);
+  assert.equal((await broken.input('do the fixture task')).action, 'handled');
+  assert.match(broken.guard('bash', { command: 'ls' }).reason, /Headless Powerpuff entry failed/);
+  assert.equal(status()[0], 'blocked');
+  assert.equal(broken.launches.length, 0);
 });
 test('review rejection and unavailable models never silently grant or fallback', async t => {
   const root = setup(t), h = await harness(root, { verdict: 'revise' }); t.after(h.stop);

@@ -11,6 +11,8 @@
 
 `/ppg-run`, `/ppg-misato`, `/ppg-lily` are user entry commands. A role skill alone does not activate the runtime. Entry locks `.pi/powerpuff-owner.lock`, selects its configured model and limits tools; root and child `tool_call` guards enforce the selected identity. The runtime blocks unrelated custom/MCP tools in an active role. Other installed extensions are trusted code and can themselves bypass/modify runtime behavior: review them.
 
+`pi -p --approve --ppg-misato` is the same direct Misato entry without a user: the prompt is the task, the role guard is in place before the first turn, and a failed entry blocks every tool instead of falling through to an ordinary Pi turn. The only added authority is `powerpuff_finish` on the root (it cannot return `ready`; the plan still goes through `powerpuff_submit_plan`). `--ppg-status <file>` is a write-only mirror for a supervisor and grants nothing. `--approve` trusts the checkout's `.pi` resources for that process, so only use it on a checkout whose `.pi/` you attached yourself.
+
 Children use `--no-extensions -e <framework-extension>` plus explicit role tools; no recursive extension discovery. Only Misato can dispatch workers, only in the appropriate phase; leaves and Lily cannot dispatch. The reviewer leaf can only read and return a review decision.
 
 Ordinary Pi outside these commands, human `!` commands/editors and the pending Claude edition are outside this lock/guard. `/ppg-stop` restores ordinary tools, and must be explicitly invoked by the user. Do not run another harness concurrently in the same checkout.

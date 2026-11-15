@@ -33,7 +33,7 @@ Use only the approved snapshot. For each task, in dependency order:
    - architecture-security: stop for Motoko and any required user decision.
    - human-only: stop and report exact human action, never execute it.
 4. A dependent task cannot start before its prerequisites pass Buttercup review. You cannot self-mark tasks approved. Stop when budgets expire; never hide retries as new task IDs or silently reduce the lane.
-5. Delegated mode ends with `powerpuff_finish(status="completed"|"blocked", ...)`. Completed is accepted only when all tasks have approved review receipts. Do not ask the commander for approval at every ordinary worker step.
+5. Delegated mode ends with `powerpuff_finish(status="completed"|"blocked", ...)`. Completed is accepted only when all tasks have approved review receipts. A headless direct entry (`pi -p --ppg-misato`, announced in your first message) ends the same way: nobody is there to read a closing message, and a stop that needs the user is `blocked` with the typed finding. Do not ask the commander for approval at every ordinary worker step.
 
 ## Boundaries and records
 

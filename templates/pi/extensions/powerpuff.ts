@@ -60,6 +60,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   let previousTools: string[] | undefined;
   let lock: { root: string; token: string } | undefined;
   let busy = false, finished = false, calls = 0, spent = 0;
+  let headless = false; // --ppg-misato: no user is present for this entry.
   let pending: Snapshot | undefined;
   let goldfish: Decision | undefined;
   let approved: Snapshot | undefined = identity?.snapshot;
@@ -75,7 +76,19 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     return identity;
   }
   function idle() { if (busy) throw new Error("One dispatch at a time; wait for the active child"); }
-  function activateTools() { if (identity) pi.setActiveTools(toolsFor(identity)); }
+  // Nobody reads a headless root's closing prose, so it reports through a receipt like a delegated Misato.
+  function rootTools(id: Identity) { return [...toolsFor(id), ...(headless && id.depth === 0 && id.role === "misato" ? ["powerpuff_finish"] : [])]; }
+  function activateTools() { if (identity) pi.setActiveTools(rootTools(identity)); }
+  // --ppg-status: a supervisor without a UI (e.g. an editor's agent list) reads this file instead of the transcript.
+  function status(state: "working" | "blocked" | "done", note: string, root = identity?.root) {
+    const file = child ? undefined : pi.getFlag("ppg-status");
+    if (!file || !root) return;
+    try {
+      const target = path.resolve(root, String(file));
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, `${state}\n${note.replace(/\s+/g, " ").trim()}\n`);
+    } catch { /* A status mirror must never break the run. */ }
+  }
   function releaseLock() {
     if (!lock) return;
     const dir = path.join(lock.root, ".pi/powerpuff-owner.lock");
@@ -106,7 +119,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`No configured authentication: ${reference}`);
     return model;
   }
-  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false) {
+  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false, unattended = false) {
     if (child) throw new Error("Children cannot activate entry roles");
     if (!ctx.isIdle()) throw new Error("Stop the current turn before changing owner");
     idle();
@@ -119,6 +132,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     resetRun();
     const batch = role === "lily" ? undefined : restore ? safeId(args) : `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     identity = { root, role, phase: "plan", depth: 0, batch };
+    headless = unattended;
     previousTools ??= pi.getActiveTools();
     activateTools();
     if (!await pi.setModel(model)) throw new Error(`Could not activate ${settings.roles[role].model}`);
@@ -126,13 +140,17 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     if (!restore) {
       pi.appendEntry("powerpuff-owner", { role, batch });
       if (batch) {
-        writeRecord(root, `${batchDir(batch)}/brief.md`, `# User brief\n\n${args.trim()}\n\nClarify decisions and boundaries before planning.\n`);
+        writeRecord(root, `${batchDir(batch)}/brief.md`, `# User brief\n\n${args.trim()}\n\n${headless ? "Headless run: nobody can answer questions. A missing decision is a requirement finding, not a guess." : "Clarify decisions and boundaries before planning."}\n`);
       } else {
         writeRecord(root, "kotodute/lily/state.md", "# Lily State\n\n## Status\nPLANNING\n");
       }
-      pi.sendUserMessage(`Powerpuff ${role} entry selected by the user. Task: ${args.trim()}\n${batch ? `Batch: ${batchDir(batch)}` : "Lightweight contract: kotodute/lily/task.md"}\nRead your role instructions and follow the runtime gates. No product edits during planning.`);
     }
+    const kickoff = `Powerpuff ${role} entry selected by the user. Task: ${args.trim()}\n${batch ? `Batch: ${batchDir(batch)}` : "Lightweight contract: kotodute/lily/task.md"}\nRead your role instructions and follow the runtime gates. No product edits during planning.${headless ? "\nThis run is headless: no user is present and nobody can answer a question. If a decision only the user can make is missing, do not guess; end with powerpuff_finish(status=\"blocked\") and a requirement finding. Otherwise submit the plan with powerpuff_submit_plan, execute, and end with powerpuff_finish(status=\"completed\") once every task is approved." : ""}`;
+    // The headless prompt becomes this message itself; print mode would exit before a queued one runs.
+    if (!restore && !headless) pi.sendUserMessage(kickoff);
     ctx.ui.notify(`${role}: ${settings.roles[role].model}; ${restore ? "restored in planning mode; approvals expired" : batch || "Lily planning"}`, "info");
+    status("working", `${role} planning`);
+    return kickoff;
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -165,7 +183,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       active();
       if (busy) return { block: true, reason: "Parent is waiting for a child; no concurrent writes or dispatches" };
       if (event.toolName.startsWith("powerpuff_")) {
-        if (!toolsFor(identity).includes(event.toolName)) return { block: true, reason: "Tool not available to this role" };
+        if (!rootTools(identity).includes(event.toolName)) return { block: true, reason: "Tool not available to this role" };
         return; // Custom tools re-check identity at execution, not only preflight.
       }
       const reason = guard(identity, event.toolName, event.input);
@@ -180,6 +198,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     if (id.snapshot) assertSnapshot(id.root, id.snapshot);
     if (JSON.stringify(id).length > 48000) throw new Error("Batch snapshot too large; split the batch");
     calls++; busy = true;
+    status("working", `${id.role} ${id.phase}${id.taskId ? ` ${id.taskId}` : ""}${approved ? ` (${completed.size}/${approved.plan.tasks.length} tasks approved)` : ""}`);
     const controller = new AbortController(); controllers.add(controller);
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
@@ -306,6 +325,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       const receipt = params as Receipt;
       const valid = id.role === "buttercup" ? ["approved", "changes-requested", "blocked"] : id.phase === "plan" ? ["ready", "blocked"] : ["completed", "blocked"];
       if (!valid.includes(receipt.status)) throw new Error(`Invalid completion status for ${id.role}/${id.phase}`);
+      if (id.role === "misato" && id.depth === 0 && receipt.status === "ready") throw new Error("Direct entry: send the plan to review with powerpuff_submit_plan");
       if (receipt.status !== "blocked" && !receipt.evidence.length) throw new Error("Completion requires evidence");
       if (receipt.status === "approved" && receipt.findings.length) throw new Error("Unresolved findings cannot be approved");
       if (receipt.status === "changes-requested" && !receipt.findings.length) throw new Error("Changes requested requires typed findings");
@@ -314,12 +334,27 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       writeRecord(id.root, artifact(id), koto(receipt, id, settings.roles[id.role].model));
       if (id.role === "lily") writeRecord(id.root, "kotodute/lily/state.md", `# Lily State\n\n## Status\n${receipt.status === "blocked" ? "ESCALATION_REQUIRED" : receipt.status === "ready" ? "AWAITING_USER_EXECUTION" : "COMPLETED"}\n`);
       finished = true;
+      if (id.depth === 0) status(receipt.status === "blocked" ? "blocked" : "done", `${receipt.summary} Next: ${receipt.next}`);
       return { ...output(`${id.role}: ${receipt.status}`, { receipt }), terminate: true };
     },
   });
 
   if (child) return; // Never register user entry/approval commands in workers.
-  const command = (name: string, description: string, handler: (args: string, ctx: any) => Promise<void>) => pi.registerCommand(name, {
+  pi.registerFlag("ppg-misato", { description: "Headless direct Misato entry for pi -p: the prompt is the task", type: "boolean", default: false });
+  pi.registerFlag("ppg-status", { description: "Mirror the run state to this file: line 1 working|blocked|done, line 2 current step or blocker", type: "string" });
+  // A /ppg-misato prompt cannot do this: print mode exits when the command handler returns, before the turn it queued.
+  pi.on("input", async (event, ctx) => {
+    if (identity || event.source === "extension" || !pi.getFlag("ppg-misato")) return;
+    try { return { action: "transform", text: await start("misato", event.text, ctx, false, true) }; }
+    catch (error: any) {
+      // Fail closed: passing the prompt on would run it as an ordinary Pi turn, outside every role guard.
+      fatal = `Headless Powerpuff entry failed: ${error.message}`;
+      status("blocked", fatal, ctx.cwd);
+      console.error(fatal);
+      return { action: "handled" };
+    }
+  });
+  const command = (name: string, description: string, handler: (args: string, ctx: any) => Promise<unknown>) => pi.registerCommand(name, {
     description,
     handler: async (args, ctx) => { try { await handler(args, ctx); } catch (error: any) { ctx.ui.notify(error.message, "error"); } },
   });
