@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "goal": "Replace with the bounded batch goal",
+  "tasks": [
+    {
+      "id": "task-1",
+      "goal": "Replace with the task outcome, not the detailed contract",
+      "lane": "full",
+      "dependsOn": []
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "status": "pending-configuration-in-claude-code",
+  "harness": "claude-code",
+  "backendPolicy": "Claude Code only; every role must use a Claude product. No Pi/GPT/Mistral dispatch.",
+  "architecture": "Motoko direction -> Misato decomposition -> Blossom contracts -> Motoko review -> Misato execution with Bubbles and Buttercup; Lily is user-selected and independent.",
+  "roles": {
+    "motoko": { "model": null },
+    "misato": { "model": null },
+    "blossom": { "model": null },
+    "bubbles": { "model": null },
+    "buttercup": { "model": null },
+    "lily": { "model": null },
+    "holo": { "model": null }
+  },
+  "pending": [
+    "Choose Claude models and effort per role in Claude Code",
+    "Implement native agents/dispatch and plan-review gate",
+    "Implement role/path permissions and human-only approval gates",
+    "Implement owner serialization, cancellation and bounded retries",
+    "Verify enforcement with Claude Code integration tests"
+  ]
+}

@@ -1,46 +1,51 @@
-# Trust Model
+# Trust Model — Pi v2
 
-## 原則:執行檢查的程式,不能跑在被限制者寫得到的地方
+## Trust boundaries
 
-任何「同一個 user 能改回來的設定」都只是君子協定。各層強度由弱到強:
+1. **Prompt conventions** define responsibilities, escalation and evidence quality. They do not enforce permissions.
+2. **Pi runtime** owns role identity, the fixed dispatch tree, plan-review grants, exact contract snapshots, tool allowlists and owner serialization. Model-filled `requester`, Markdown statuses and review files never grant authority.
+3. **OS/container** is the real execution boundary. A reviewed test/build script can execute arbitrary code as the OS user. String filters, exact command allowlists, path checks and a project-local extension are not a hostile-code sandbox.
+4. **External anchors**: isolate credentials, use read-only mounts/separate users, remote branch protection and human-controlled deploy/push authorization. Do not give agents production credentials.
 
-1. **Prompt 層**(warm-up 的 You Must Not)——擋誠實的指令漂移,這是大宗,但對越界行為無強制力。
-2. **Harness 層**——Claude Code 的 settings permissions + PreToolUse hook;Vibe 的 per-role TOML `enabled_tools` 白名單;Pi 的 child-process tool allowlist + project extension `tool_call` guard。攔截發生在模型取得執行能力之前,模型無法跳過;但命令規則仍包含字串比對,有被變形寫法繞過的空間(settings、hook、extension 自身都在 protected paths,防 agent 改規則自我解鎖)。
-3. **OS / container 層**——唯讀掛載、斷網、(必要時)獨立 user。無人看管的 fan-out 建議在 container 內跑。
-4. **環境外錨點**——憑證隔離(push key / 簽章 key 走 1Password SSH agent 或 YubiKey touch,agent 觸發時人類會看到授權請求)、遠端 branch protection、巢狀工作區 repo(kotodute/)的 git 歷史。
+## Pi activation and authority
 
-## 操作三檔位
+`/ppg-run`, `/ppg-misato`, `/ppg-lily` are user entry commands. A role skill alone does not activate the runtime. Entry locks `.pi/powerpuff-owner.lock`, selects its configured model and limits tools; root and child `tool_call` guards enforce the selected identity. The runtime blocks unrelated custom/MCP tools in an active role. Other installed extensions are trusted code and can themselves bypass/modify runtime behavior: review them.
 
-| 檔位 | 互動式(人在場) | 無人看管 |
-|---|---|---|
-| allow | 直接執行 | 直接執行 |
-| ask(中風險、可逆) | harness 跳提示,人類按鍵即核可——提示由 harness UI 發出,agent 無法偽造 | 寫 PENDING TODO,人類回來處理 |
-| deny(高風險、不可逆) | 封死;agent 寫 TODO,人類親自在終端機執行 | 同左 |
+Children use `--no-extensions -e <framework-extension>` plus explicit role tools; no recursive extension discovery. Only Misato can dispatch workers, only in the appropriate phase; leaves and Lily cannot dispatch. The reviewer leaf can only read and return a review decision.
 
-deny 檔沒有「核可後放行」:agent 從頭到尾沒有那個能力,所以沒有核可可以偽造——這取代了舊的 commit 核可儀式(commit author 不是身份驗證,任何能跑 git 的 agent 都能偽造)。人類跑完後,agent 驗證的是**環境狀態**(lockfile 變了、branch 在 remote 上),不是 TODO 的文字。
+Ordinary Pi outside these commands, human `!` commands/editors and the pending Claude edition are outside this lock/guard. `/ppg-stop` restores ordinary tools, and must be explicitly invoked by the user. Do not run another harness concurrently in the same checkout.
 
-ask 清單保持短而具體,否則會養成反射性按 y 的習慣,ask 就退化成 allow。
+## Plan review vs human approval
 
-## 角色獨立性
+Motoko's review approves technical decomposition/contracts, not human-only operations or final test results. Inspected brief/plan/scopes are SHA-256 bound. Changes require review again. Approval is in memory, consumed for the execution delegation; `review.json` is an audit record only. Reload/new session/fork restores an entry only in planning mode, with no executable grant.
 
-失效模式錯開:Blossom 訂標準(I/O contract + 驗證項目,寫到能直接出測試),Bubbles 作答並自測,Buttercup 拿同一份標準獨立實作測試來評分。Buttercup 不是自己出題自己改——題目來自 Blossom;防漏的關鍵在 **spec 的完整性**,不在誰把測試打進程式碼。驗收標準盡量寫成可機械執行的測試,pass/fail 由測試決定,不由任何人的判斷決定。
+Direct Misato must receive an isolated Motoko decision on the same snapshot. Reviewer `approved` receipts complete individual tasks; Misato cannot forge an independent review by editing a handoff. A receipt is still a model claim: humans and objective tests must assess the cited evidence.
 
-三人組的實際權限跟責任切割對齊:Blossom 只擁有正式 Powerpuff task contract,只能寫 `scope.md` 與自己的 handoff,不能改 OpenSpec 或產品;輕量契約由 Lily 以 `kotodute/lily/task.md` 獨立擁有。Bubbles 只能寫 `Allowed Paths` 並逐字執行 `Allowed Commands`;Buttercup 只能寫 `Reviewer Test Paths` 與 review handoff,並逐字執行 `Reviewer Commands`。Buttercup 的 findings 帶 owner type,由 Misato 分流;contract / requirement / architecture 問題不會被偽裝成 Bubbles 的 implementation retry。
+Lily has no authority to approve her own scope. The user sees the whole task in `/lily-execute`, confirms it, and the runtime stores its exact hash and parsed whitelist. Task changes/reload/owner switch invalidate it. Lily may not dispatch, edit the frozen task, alter protected files, or silently expand the grant. `lily/state.md` is continuation only.
 
-Misato 路線中的 Holo / Motoko 是 advisory lens,不在 approval chain。Pi child guard 只允許它們讀專案並寫各自的 `kotodute/advice/*.md`;它們不能改 OpenSpec、產品檔案或 reviewer 結論。顧問建議若會改變需求或架構,Misato 必須停下來交由人類拍板。
+## Tool/path policy
 
-Lily → Motoko 是另一種明確授權的 sequential takeover。Lily 只能提出請求並停止,不能自行派遣。`kotodute/lily/state.md` 是唯一 durable authorization status;shared handoff或legacy Lily handoff都不參與 gate。使用者先親自呼叫 `/motoko-takeover`:第一枚單次、限時、記憶體內 token只允許廣域 read-only reconnaissance;Motoko提出 `motoko-scope.md` 後停止。使用者檢視並親自呼叫 `/motoko-execute`,第二枚不可重放或平行使用的 token才允許 scope內實作。Motoko與Lily是serialized owner,可依序更新shared records;全域deny與protected paths仍優先。
+- Read/search paths must stay in the project and exclude `.env*`, standard secrets/credential directories and credential/key files. Secret names are not exhaustive: secrets with arbitrary names must be excluded by the environment.
+- Symbolic links, including intermediate and dangling links, are rejected for guarded file operations. Existing parents of new files are checked. Concurrent filesystem replacement races still require OS isolation.
+- Built-in recursive grep can expose secrets under a safe-looking directory, so guarded grep accepts only explicit non-secret files; use find/ls to discover paths first. Filenames returned by discovery are not secret-content protection.
+- Product writes require the immutable role whitelist; workflow/enforcement dirs, OpenSpec, CI, dependency manifests and lockfiles are globally protected. Task-local role artifacts are separate from shared records.
+- Only Bubbles, Buttercup and approved Lily can use bash. Commands must match approved entries exactly, without multiline/composition/substitution. High-risk git, secrets, indirect shells and dependency operations are additionally denied.
+- Exact commands authorize their transitive behavior: `npm test` or a Python test file can write anywhere the OS user can. Changes to scripts/build config and external tools must be reviewed. This edition does NOT claim to contain a malicious command/script.
 
-## Shared records 與 internal Kotodute
+Pi has no automatic permissions popup for arbitrary commands. Unsupported/dependency/human-only work stops and goes to the human; do not interpret a prompt convention as a real ask gate.
 
-`kotodute/issues.md`、monthly journal、六欄位 `handoff.md` 與 `human-todo.md` 是 project-shared 人類介面。只有 serialized entry owner(Misato、Lily、approved takeover Motoko)彙整;parallel/advisory children不得直接寫 shared journal/issues/handoff/run-log。Journal的重要決定使用可搜尋的 `— DECISION —` heading,反轉以新entry supersede舊entry。
+## Ownership and resource limits
 
-角色/run內部狀態傳遞使用 Kotodute(S-expression):
+One root owner, one active dispatch per process, depth <=2. Execution is serial; dependency tasks require prior independent approval. Implementation retries are capped; other findings stop for re-planning. A fresh user-selected run may reset budgets, agents cannot activate it themselves.
 
-- 強制把 **facts(附 evidence)** 與 **assumptions(附 basis)** 分開
-- `koto-check.py` 提供結構性驗證;讀的人先驗證再信任
-- shared Markdown handoff不取代internal `.koto`,internal Koto也不作人類續接入口
+Child stdout framing and summaries are bounded. Time/turn/call limits abort dispatch; reported cost is a soft post-response limit and can overshoot by one request. It excludes the user's root interactive session and depends on provider usage metadata. Cancellation terminates the child process group and escalates to SIGKILL; nested workers share the delegate's group. Windows needs separate process-tree hardening before unattended use.
 
-## scope.md 凍結
+Normal shutdown releases the lock. After SIGKILL inspect the stored PID and stop residual processes before removing a stale lock manually. Human edits to reviewed files invalidate grants; the lock does not block external editors.
 
-Blossom 在 Plan 階段寫 scope.md,執行期間凍結。enforcement:guard hook 封 bash 寫入(框架目錄 powerpuff/ 整個唯讀);Buttercup 用 `git -C kotodute log` 驗證「scope.md 的最後變更早於實作的第一個變更」,執行期間任何改動 = 自動 CHANGES_REQUESTED。clean 模式下這段歷史活在巢狀的 kotodute repo 裡。
+## Claude Code and legacy
+
+The Claude-only edition is **pending**: no native dispatch, role-model mapping or new permissions are claimed. Existing `templates/enforcement/` and `templates/commands/claude/` are v0.5 reference material, not v2 authority. The legacy Bash hook needs jq and fails closed when absent; its regression tests remain useful but do not certify a Claude runtime.
+
+## Verification
+
+`npm test` runs behavioral policy/runtime/installer tests without model calls. It is not a live provider integration test or a proof against arbitrary shell code. Follow `docs/pi-smoke-test.md` before unattended runs. Keep enforcement outside agent-writable locations in stronger deployments.

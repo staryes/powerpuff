@@ -5,7 +5,9 @@ system_prompt_id = "bubbles"
 safety = "neutral"
 
 # Edit + bash for running tests. MCP tools off by default - turn on per-project as needed.
-# NOTE: confirm Vibe matches `mcp_*` as a glob in disabled_tools; if not, list explicit names.
+# `enabled_tools` is the exhaustive allowlist and is what actually keeps MCP tools
+# out; the `mcp_*` entry below is belt-and-braces and must not be relied on alone,
+# since a Vibe build that does not expand globs in disabled_tools would ignore it.
 enabled_tools = ["read_file", "grep", "list_dir", "write_file", "search_replace", "bash"]
 disabled_tools = ["mcp_*"]
 

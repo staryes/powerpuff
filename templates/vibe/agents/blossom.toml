@@ -4,8 +4,12 @@ description = "Planner subagent. Writes the I/O contract and verification items 
 system_prompt_id = "blossom"
 safety = "safe"
 
-# Read project + openspec; write only into powerpuff/ (scope.md, handoff.koto). No bash.
+# Read project + openspec; write only into the kotodute/ workspace
+# (kotodute/scope.md, kotodute/handoff/blossom.koto). No bash.
+# Vibe has no per-path write enforcement: the path boundary here is prompt-level
+# only. Unlike the Pi path, nothing mechanically stops a write outside kotodute/.
 enabled_tools = ["read_file", "grep", "list_dir", "write_file", "search_replace"]
+disabled_tools = ["mcp_*"]
 
 [tools.write_file]
 permission = "always"

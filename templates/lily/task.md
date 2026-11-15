@@ -1,24 +1,10 @@
-# Aoi Rirī Task
-
-**Current Stage:** Plan
-**Last Updated:** -
+# Lily Task
 
 ## Source of Truth
 
-- Mode: Lily / OpenSpec
-- OpenSpec Change: N/A
+User request / relevant OpenSpec change (if applicable).
 
 ## Goal
-
-## Assumptions
-
-## Questions / Answers
-
-## Scope
-
-### In Scope
-
-### Out of Scope
 
 ## Acceptance Criteria
 
@@ -27,7 +13,7 @@
 ## Allowed Files / Areas
 
 ```text
-# Files, directories, or modules Aoi Rirī may modify for this task.
+# Bounded project-relative files/directories. The user confirms this boundary.
 ```
 
 ## Denied Files / Areas
@@ -45,25 +31,19 @@ git status
 git diff
 ```
 
-## Execution Checklist
-
-- [ ]
-
 ## Check Plan
 
-- [ ] Review diff for unrelated changes
-- [ ] Run allowed checks
-- [ ] Confirm acceptance criteria
+<!-- Specific commands/checks and expected results, not just "run tests". -->
 
-## Risks
+## Risks / Questions
 
-## Motoko Takeover
+<!-- Explain why this is a low-risk Lily task. Escalate if that stops being true. -->
 
-- Required: No
-- Reason:
-- Initial Investigation Leads:
-- Hard Safety Boundary:
-- Reconnaissance approved only by: user-invoked `/motoko-takeover`
-- Execution approved only by: user-invoked `/motoko-execute` after reviewing `motoko-scope.md`
+## Escalation Evidence
 
-## Notes
+<!-- If blocked: problem, evidence, edits already made, hard boundaries and unknowns. -->
+
+## Authorization
+
+The user reviews this entire task via `/lily-execute`. The runtime captures an immutable snapshot.
+Editing this document does not grant permissions. Reload/restart/owner switch requires new confirmation.

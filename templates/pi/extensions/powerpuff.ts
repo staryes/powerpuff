@@ -1,958 +1,345 @@
-/**
- * Powerpuff orchestration for Pi.
- *
- * Pi does not need an in-process subagent abstraction. Each delegated role is
- * run in a fresh `pi` process with an isolated context, a configured per-role
- * model/thinking profile, and a role-specific tool allowlist.
- */
-
-import { spawn } from "node:child_process";
+/** Pi-native Powerpuff: Motoko -> Misato -> workers, plus user-selected Lily. */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import {
+  ROLES, artifact, assertSnapshot, batchDir, canDispatch, guard, hash, koto,
+  loadSettings, parseContract, readProject, relativePath, safeId, snapshotPlan, taskDir,
+  type Identity, type Phase, type Receipt, type Role, type Settings, type Snapshot,
+} from "../lib/policy.ts";
+import { runChild, type Decision } from "../lib/child.ts";
 
-type CodingRole = "blossom" | "bubbles" | "buttercup";
-type AdvisorRole = "holo" | "motoko";
-type Role = CodingRole | AdvisorRole;
-type ConfiguredRole = "misato" | Role;
-type Requester = "misato" | "lily";
-type TakeoverStage = "recon" | "execute";
-type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-
-const THINKING_LEVELS = new Set<ThinkingLevel>([
-	"off",
-	"minimal",
-	"low",
-	"medium",
-	"high",
-	"xhigh",
-	"max",
-]);
-
-const ROLE_CONFIG: Record<Role, { warmup: string; tools: string }> = {
-	blossom: {
-		warmup: "powerpuff/templates/base/blossom/warm-up.md",
-		tools: "read,write,edit,grep,find,ls",
-	},
-	bubbles: {
-		warmup: "powerpuff/templates/base/bubbles/warm-up.md",
-		tools: "read,bash,edit,write,grep,find,ls",
-	},
-	buttercup: {
-		warmup: "powerpuff/templates/base/buttercup/warm-up.md",
-		tools: "read,bash,write,grep,find,ls",
-	},
-	holo: {
-		warmup: "powerpuff/personas/holo.md",
-		tools: "read,write,grep,find,ls",
-	},
-	motoko: {
-		warmup: "powerpuff/personas/motoko.md",
-		tools: "read,write,grep,find,ls",
-	},
+const enumOf = <T extends string>(values: readonly T[]) => Type.Union(values.map(v => Type.Literal(v)));
+const RO = ["read", "grep", "find", "ls"];
+const FILES = [...RO, "write", "edit"];
+const WARMUP: Record<Role, string> = {
+  motoko: "powerpuff/templates/pi/motoko/warm-up.md",
+  misato: "powerpuff/templates/pi/misato/warm-up.md",
+  blossom: "powerpuff/templates/base/blossom/warm-up.md",
+  bubbles: "powerpuff/templates/base/bubbles/warm-up.md",
+  buttercup: "powerpuff/templates/base/buttercup/warm-up.md",
+  lily: "powerpuff/templates/lily/warm-up.md",
+  holo: "powerpuff/personas/holo.md",
 };
-
-const RoleSchema = Type.Union([
-	Type.Literal("blossom"),
-	Type.Literal("bubbles"),
-	Type.Literal("buttercup"),
-	Type.Literal("holo"),
-	Type.Literal("motoko"),
-]);
-
-const RequesterSchema = Type.Union([Type.Literal("misato"), Type.Literal("lily")]);
-
-interface RoleSettings {
-	model: string;
-	thinking: ThinkingLevel;
+function toolsFor(id: Identity): string[] {
+  if (id.role === "motoko" && id.depth > 0) return [...RO, "powerpuff_decide"];
+  if (id.role === "motoko") return [...FILES, "powerpuff_dispatch", "powerpuff_inspect_plan", "powerpuff_decide"];
+  if (id.role === "misato") return [...FILES, "powerpuff_dispatch", ...(id.depth === 0 ? ["powerpuff_submit_plan"] : ["powerpuff_finish"])];
+  if (id.role === "lily") return [...FILES, ...(id.phase === "execute" ? ["bash"] : []), "powerpuff_finish"];
+  return [...FILES, ...(["bubbles", "buttercup"].includes(id.role) ? ["bash"] : []), "powerpuff_finish"];
+}
+function output(text: string, details: Record<string, unknown> = {}) {
+  return { content: [{ type: "text" as const, text: text.slice(0, 24000) }], details };
+}
+function writeRecord(root: string, rel: string, text: string) {
+  relativePath(root, rel);
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, { mode: 0o600 });
+}
+function validateChild(value: any, root: string): Identity {
+  if (!value || value.root !== root || !ROLES.includes(value.role) || ![1, 2].includes(value.depth) || !["plan", "execute", "review", "advice"].includes(value.phase) || value.role === "lily") throw new Error("Invalid child identity");
+  safeId(value.batch);
+  if (value.taskId) safeId(value.taskId);
+  if (["blossom", "bubbles", "buttercup"].includes(value.role) && !value.taskId) throw new Error("Worker task id required");
+  if (value.phase === "execute" && !value.snapshot) throw new Error("Execution requires a reviewed snapshot");
+  return value;
 }
 
-interface PowerpuffSettings {
-	version: number;
-	roles: Record<ConfiguredRole, RoleSettings>;
-}
+export default function powerpuffExtension(pi: ExtensionAPI) {
+  const child = process.env.PPG_CHILD === "1";
+  let identity: Identity | undefined;
+  let fatal = "";
+  if (child) {
+    try { identity = validateChild(JSON.parse(process.env.PPG_CONTEXT || "null"), fs.realpathSync(process.cwd())); }
+    catch (error: any) { fatal = error.message; }
+  }
+  let settings: Settings;
+  let previousTools: string[] | undefined;
+  let lock: { root: string; token: string } | undefined;
+  let busy = false, finished = false, calls = 0, spent = 0;
+  let pending: Snapshot | undefined;
+  let approved: Snapshot | undefined = identity?.snapshot;
+  const completed = new Set<string>();
+  const implementation = new Set<string>();
+  const cycles = new Map<string, number>();
+  const controllers = new Set<AbortController>();
 
-const DEFAULT_SETTINGS: PowerpuffSettings = {
-	version: 1,
-	roles: {
-		misato: { model: "openai-codex/gpt-5.6-sol", thinking: "high" },
-		holo: { model: "openai-codex/gpt-5.6-sol", thinking: "xhigh" },
-		motoko: { model: "openai-codex/gpt-5.6-sol", thinking: "xhigh" },
-		blossom: { model: "mistral/mistral-medium-3.5", thinking: "high" },
-		bubbles: { model: "mistral/mistral-medium-3.5", thinking: "high" },
-		buttercup: { model: "mistral/mistral-medium-3.5", thinking: "high" },
-	},
-};
+  function active(): Identity {
+    if (fatal) throw new Error(fatal);
+    if (!identity) throw new Error("User must activate /ppg-run, /ppg-misato or /ppg-lily first");
+    if (finished) throw new Error("Role finished; start a new user-selected task");
+    return identity;
+  }
+  function idle() { if (busy) throw new Error("One dispatch at a time; wait for the active child"); }
+  function activateTools() { if (identity) pi.setActiveTools(toolsFor(identity)); }
+  function releaseLock() {
+    if (!lock) return;
+    const dir = path.join(lock.root, ".pi/powerpuff-owner.lock");
+    try {
+      if (JSON.parse(fs.readFileSync(path.join(dir, "owner.json"), "utf8")).token === lock.token) {
+        fs.unlinkSync(path.join(dir, "owner.json")); fs.rmdirSync(dir);
+      }
+    } catch { /* Never remove another owner's lock. */ }
+    lock = undefined;
+  }
+  function acquireLock(root: string) {
+    if (lock?.root === root) return;
+    const dir = path.join(root, ".pi/powerpuff-owner.lock");
+    relativePath(root, ".pi/powerpuff-owner.lock");
+    fs.mkdirSync(dir); // EEXIST is fail-closed, including stale locks.
+    lock = { root, token: randomUUID() };
+    fs.writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, token: lock.token }), { mode: 0o600 });
+  }
+  function resetRun() {
+    pending = undefined; approved = undefined; calls = 0; spent = 0; finished = false;
+    completed.clear(); implementation.clear(); cycles.clear();
+  }
+  function validateProfile(ctx: any, role: Role) {
+    const reference = settings.roles[role].model;
+    const slash = reference.indexOf("/");
+    const model = ctx.modelRegistry.find(reference.slice(0, slash), reference.slice(slash + 1));
+    if (!model) throw new Error(`Configured model not found: ${reference}; check pi --list-models`);
+    if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`No configured authentication: ${reference}`);
+    return model;
+  }
+  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false) {
+    if (child) throw new Error("Children cannot activate entry roles");
+    if (!ctx.isIdle()) throw new Error("Stop the current turn before changing owner");
+    idle();
+    if (identity && !restore) throw new Error("Use /ppg-stop before changing owner or starting another batch");
+    const root = fs.realpathSync(ctx.cwd);
+    settings = loadSettings(root);
+    const model = validateProfile(ctx, role);
+    if (!restore && !args.trim()) throw new Error(`Usage: /${role === "motoko" ? "ppg-run" : `ppg-${role}`} <task>`);
+    acquireLock(root);
+    resetRun();
+    const batch = role === "lily" ? undefined : restore ? safeId(args) : `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    identity = { root, role, phase: "plan", depth: 0, batch };
+    previousTools ??= pi.getActiveTools();
+    activateTools();
+    if (!await pi.setModel(model)) throw new Error(`Could not activate ${settings.roles[role].model}`);
+    pi.setThinkingLevel(settings.roles[role].thinking);
+    if (!restore) {
+      pi.appendEntry("powerpuff-owner", { role, batch });
+      if (batch) {
+        writeRecord(root, `${batchDir(batch)}/brief.md`, `# User brief\n\n${args.trim()}\n\nClarify decisions and boundaries before planning.\n`);
+      } else {
+        writeRecord(root, "kotodute/lily/state.md", "# Lily State\n\n## Status\nPLANNING\n");
+      }
+      pi.sendUserMessage(`Powerpuff ${role} entry selected by the user. Task: ${args.trim()}\n${batch ? `Batch: ${batchDir(batch)}` : "Lightweight contract: kotodute/lily/task.md"}\nRead your role instructions and follow the runtime gates. No product edits during planning.`);
+    }
+    ctx.ui.notify(`${role}: ${settings.roles[role].model}; ${restore ? "restored in planning mode; approvals expired" : batch || "Lily planning"}`, "info");
+  }
 
-const DispatchParams = Type.Object({
-	requester: RequesterSchema,
-	role: RoleSchema,
-	task: Type.String({ description: "One bounded task for the delegated role" }),
-	takeover: Type.Optional(
-		Type.Boolean({
-			description: "True only for a user-approved Lily to Motoko two-stage takeover",
-		}),
-	),
-	takeoverStage: Type.Optional(
-		Type.Union([Type.Literal("recon"), Type.Literal("execute")], {
-			description: "Recon after /motoko-takeover; execute after /motoko-execute",
-		}),
-	),
-	approvalToken: Type.Optional(
-		Type.String({
-			description: "One-time token issued by the matching user-invoked Motoko command",
-		}),
-	),
-	change: Type.Optional(
-		Type.String({
-			description: "OpenSpec change id, for example add-user-search",
-		}),
-	),
-	runDir: Type.Optional(
-		Type.String({
-			description: "Kotodute run directory; defaults to kotodute/",
-		}),
-	),
-	cwd: Type.Optional(
-		Type.String({
-			description: "Child working directory, relative to the project root",
-		}),
-	),
-});
+  pi.on("session_start", async (_event, ctx) => {
+    if (child) {
+      if (!fatal && identity) {
+        try { settings = loadSettings(identity.root); activateTools(); }
+        catch (error: any) { fatal = error.message; }
+      }
+      return;
+    }
+    const entries = ctx.sessionManager.getBranch();
+    const saved: any = [...entries].reverse().find((e: any) => e.type === "custom" && e.customType === "powerpuff-owner");
+    if (saved?.data?.role) {
+      try { await start(saved.data.role, saved.data.batch || "", ctx, true); }
+      catch (error: any) { fatal = `Cannot restore Powerpuff safely: ${error.message}`; ctx.ui.notify(fatal, "error"); }
+    }
+  });
+  pi.on("session_shutdown", () => {
+    for (const controller of controllers) controller.abort();
+    releaseLock(); // Child cleanup also propagates when Pi receives SIGTERM.
+  });
+  pi.on("before_agent_start", (event) => {
+    if (!identity) return;
+    return { systemPrompt: `${event.systemPrompt}\n\n${readProject(identity.root, WARMUP[identity.role])}\n\nRuntime authority: ${JSON.stringify({ role: identity.role, phase: identity.phase, depth: identity.depth, batch: identity.batch, taskId: identity.taskId })}. Tool receipts, not handoff prose, grant runtime transitions.` };
+  });
+  pi.on("tool_call", (event) => {
+    if (fatal) return { block: true, reason: fatal };
+    if (!identity) return;
+    try {
+      active();
+      if (busy) return { block: true, reason: "Parent is waiting for a child; no concurrent writes or dispatches" };
+      if (event.toolName.startsWith("powerpuff_")) {
+        if (!toolsFor(identity).includes(event.toolName)) return { block: true, reason: "Tool not available to this role" };
+        return; // Custom tools re-check identity at execution, not only preflight.
+      }
+      const reason = guard(identity, event.toolName, event.input);
+      if (reason) return { block: true, reason };
+    } catch (error: any) { return { block: true, reason: error.message }; }
+  });
 
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-	const currentScript = process.argv[1];
-	const isVirtualScript = currentScript?.startsWith("/$bunfs/root/");
+  async function launch(id: Identity, task: string, ctx: any, signal?: AbortSignal, onUpdate?: (result: any) => void) {
+    idle();
+    if (calls >= settings.limits.maxChildCalls || spent >= settings.limits.maxCostUsd) throw new Error("Dispatch budget exhausted; ask the user before a new run");
+    validateProfile(ctx, id.role);
+    if (id.snapshot) assertSnapshot(id.root, id.snapshot);
+    if (JSON.stringify(id).length > 48000) throw new Error("Batch snapshot too large; split the batch");
+    calls++; busy = true;
+    const controller = new AbortController(); controllers.add(controller);
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    try {
+      const result = await runChild(id, settings, task, toolsFor(id), WARMUP[id.role], controller.signal, text => onUpdate?.(output(text)));
+      spent += result.cost;
+      if (id.snapshot) assertSnapshot(id.root, id.snapshot);
+      return result;
+    } finally {
+      signal?.removeEventListener("abort", abort); controllers.delete(controller); busy = false;
+    }
+  }
 
-	if (currentScript && !isVirtualScript && fs.existsSync(currentScript)) {
-		return { command: process.execPath, args: [currentScript, ...args] };
-	}
+  pi.registerTool({
+    name: "powerpuff_dispatch", label: "Powerpuff Dispatch",
+    description: "Dispatch only along Motoko -> Misato -> workers. Planning and execution are separate; execution requires reviewed immutable contracts. Sequential only. Output capped at 24K characters.",
+    parameters: Type.Object({ role: enumOf(["misato", "blossom", "bubbles", "buttercup", "holo"]), phase: enumOf(["plan", "execute", "advice"]), taskId: Type.Optional(Type.String()), task: Type.String({ minLength: 1 }) }),
+    async execute(_call, params, signal, onUpdate, ctx) {
+      const parent = active(); idle();
+      const role = params.role as Role, phase = params.phase as Phase;
+      if (!canDispatch(parent, role, phase)) throw new Error(`Forbidden dispatch: ${parent.role}/${parent.phase} -> ${role}/${phase}`);
+      if (!parent.batch) throw new Error("Batch required");
+      if (parent.role === "motoko" && params.taskId) throw new Error("Motoko delegates batches, not worker tasks");
+      if (role === "misato" && phase === "plan") { approved = undefined; pending = undefined; }
+      let taskId: string | undefined;
+      if (["blossom", "bubbles", "buttercup"].includes(role)) {
+        taskId = safeId(params.taskId || "");
+        const plan = phase === "execute" ? approved?.plan : JSON.parse(readProject(parent.root, `${batchDir(parent.batch)}/plan.json`));
+        if (!plan?.tasks?.some((t: any) => t.id === taskId)) throw new Error("Task must exist in the active plan");
+      }
+      if (phase === "execute") {
+        if (!approved || approved.batch !== parent.batch) throw new Error("Motoko must review the current plan before execution");
+        assertSnapshot(parent.root, approved);
+        if (taskId) {
+          const task = approved.plan.tasks.find(t => t.id === taskId)!;
+          if (completed.has(taskId)) throw new Error("Task already approved; a new change requires re-planning");
+          if (task.dependsOn.some(dep => !completed.has(dep))) throw new Error("Dependencies must pass Buttercup review first");
+          if (role === "bubbles" && (cycles.get(taskId) || 0) >= settings.limits.maxReviewCycles) throw new Error("Implementation-review cycle limit reached; escalate");
+          if (role === "buttercup" && !implementation.has(taskId)) throw new Error("Bubbles must finish implementation before Buttercup review");
+          if (role === "bubbles") { implementation.delete(taskId); cycles.set(taskId, (cycles.get(taskId) || 0) + 1); }
+        }
+      }
+      const id: Identity = { root: parent.root, role, phase, batch: parent.batch, taskId, depth: parent.depth + 1, ...(phase === "execute" ? { snapshot: approved } : {}) };
+      const result = await launch(id, params.task, ctx, signal, onUpdate);
+      const receipt = result.receipt!;
+      if (!receipt) throw new Error("Missing completion receipt");
+      if (taskId && role === "bubbles" && receipt.status === "completed") implementation.add(taskId);
+      if (taskId && role === "buttercup") {
+        if (receipt.status === "approved") completed.add(taskId);
+        else implementation.delete(taskId);
+        if (receipt.findings.some(f => f.type !== "implementation") || receipt.status === "blocked") {
+          approved = undefined;
+          if (parent.depth === 0) { parent.phase = "plan"; parent.snapshot = undefined; }
+        }
+      }
+      if (role === "misato" && phase === "execute") approved = undefined; // One execution delegation per review.
+      return output(`${role}: ${receipt.status}\n${receipt.summary}\nEvidence: ${receipt.evidence.join("\n")}\nNext: ${receipt.next}`, { receipt, cost: result.cost, artifact: artifact(id) });
+    },
+  });
 
-	const executable = path.basename(process.execPath).toLowerCase();
-	if (!/^(node|bun)(\.exe)?$/.test(executable)) {
-		return { command: process.execPath, args };
-	}
+  pi.registerTool({
+    name: "powerpuff_inspect_plan", label: "Inspect Plan",
+    description: "Motoko: capture the assembled plan and Blossom contracts before reviewing. Returns exact files and digest. Read every listed contract before deciding.",
+    parameters: Type.Object({}),
+    async execute() {
+      const id = active(); idle();
+      if (id.role !== "motoko" || id.depth !== 0 || !id.batch) throw new Error("Commander only");
+      approved = undefined; pending = snapshotPlan(id.root, id.batch);
+      return output(JSON.stringify({ plan: pending.plan, files: Object.keys(pending.hashes), digest: pending.digest }, null, 2), { digest: pending.digest });
+    },
+  });
+  pi.registerTool({
+    name: "powerpuff_decide", label: "Motoko Plan Review",
+    description: "Motoko only: approve or revise the exact inspected snapshot. This is technical plan review, never human-only authorization or test approval.",
+    parameters: Type.Object({ verdict: enumOf(["approve", "revise"]), digest: Type.String(), rationale: Type.String({ minLength: 1 }) }),
+    async execute(_call, params) {
+      const id = active(); idle();
+      if (id.role !== "motoko") throw new Error("Only Motoko may review a plan");
+      const review = id.depth === 0 ? pending : id.snapshot;
+      if (!review || params.digest !== review.digest) throw new Error("Inspect the exact plan snapshot first");
+      assertSnapshot(id.root, review);
+      const decision: Decision = { verdict: params.verdict, rationale: params.rationale, digest: review.digest };
+      if (id.depth === 0) { approved = params.verdict === "approve" ? review : undefined; pending = undefined; }
+      else finished = true;
+      writeRecord(id.root, `${batchDir(review.batch)}/review.json`, JSON.stringify({ ...decision, reviewer: "motoko", model: settings.roles.motoko.model }, null, 2) + "\n");
+      return { ...output(`Plan ${params.verdict}: ${params.rationale}`, { decision }), ...(id.depth > 0 ? { terminate: true } : {}) };
+    },
+  });
+  pi.registerTool({
+    name: "powerpuff_submit_plan", label: "Submit Plan to Motoko",
+    description: "Direct Misato entry: send the assembled plan and contracts to an isolated GPT Motoko reviewer before executing. Misato cannot self-approve.",
+    parameters: Type.Object({}),
+    async execute(_call, _params, signal, onUpdate, ctx) {
+      const id = active(); idle();
+      if (id.role !== "misato" || id.depth !== 0 || !id.batch) throw new Error("Direct Misato entry only");
+      approved = undefined;
+      const snapshot = snapshotPlan(id.root, id.batch);
+      const reviewer: Identity = { root: id.root, role: "motoko", phase: "review", depth: 1, batch: id.batch, snapshot };
+      const result = await launch(reviewer, `Review plan and every scope in ${batchDir(id.batch)}. Digest: ${snapshot.digest}. Evaluate dependencies, boundaries, risk, lane and testability. Call powerpuff_decide with that digest. Do not implement.`, ctx, signal, onUpdate);
+      if (!result.decision || result.decision.digest !== snapshot.digest) throw new Error("No matching Motoko review receipt");
+      assertSnapshot(id.root, snapshot);
+      if (result.decision.verdict === "approve") { approved = snapshot; id.phase = "execute"; id.snapshot = snapshot; }
+      else { id.phase = "plan"; id.snapshot = undefined; }
+      activateTools();
+      return output(JSON.stringify(result.decision), { decision: result.decision, cost: result.cost });
+    },
+  });
+  pi.registerTool({
+    name: "powerpuff_finish", label: "Finish Role",
+    description: "End this role with a structured status and cited evidence. Generates the internal Koto handoff; does not grant new permissions. Lily's completed means self-checked, not independent review.",
+    parameters: Type.Object({ status: enumOf(["ready", "completed", "approved", "changes-requested", "blocked"]), summary: Type.String({ minLength: 1 }), evidence: Type.Array(Type.String()), findings: Type.Array(Type.Object({ type: enumOf(["implementation", "contract", "requirement", "architecture-security", "human-only"]), description: Type.String({ minLength: 1 }) })), next: Type.String({ minLength: 1 }) }),
+    async execute(_call, params) {
+      const id = active(); idle();
+      const receipt = params as Receipt;
+      const valid = id.role === "buttercup" ? ["approved", "changes-requested", "blocked"] : id.phase === "plan" ? ["ready", "blocked"] : ["completed", "blocked"];
+      if (!valid.includes(receipt.status)) throw new Error(`Invalid completion status for ${id.role}/${id.phase}`);
+      if (receipt.status !== "blocked" && !receipt.evidence.length) throw new Error("Completion requires evidence");
+      if (receipt.status === "approved" && receipt.findings.length) throw new Error("Unresolved findings cannot be approved");
+      if (receipt.status === "changes-requested" && !receipt.findings.length) throw new Error("Changes requested requires typed findings");
+      if (id.role === "misato" && id.phase === "execute" && receipt.status === "completed" && id.snapshot?.plan.tasks.some(t => !completed.has(t.id))) throw new Error("All tasks must pass independent review before batch completion");
+      if (id.snapshot && id.phase === "execute") assertSnapshot(id.root, id.snapshot);
+      writeRecord(id.root, artifact(id), koto(receipt, id, settings.roles[id.role].model));
+      if (id.role === "lily") writeRecord(id.root, "kotodute/lily/state.md", `# Lily State\n\n## Status\n${receipt.status === "blocked" ? "ESCALATION_REQUIRED" : receipt.status === "ready" ? "AWAITING_USER_EXECUTION" : "COMPLETED"}\n`);
+      finished = true;
+      return { ...output(`${id.role}: ${receipt.status}`, { receipt }), terminate: true };
+    },
+  });
 
-	return { command: "pi", args };
-}
-
-function loadPowerpuffSettings(root: string): PowerpuffSettings {
-	const configPath = path.join(root, ".pi/powerpuff.json");
-	if (!fs.existsSync(configPath)) return DEFAULT_SETTINGS;
-
-	const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
-	const roles = { ...DEFAULT_SETTINGS.roles };
-	for (const role of Object.keys(roles) as ConfiguredRole[]) {
-		const override = parsed?.roles?.[role];
-		if (!override) continue;
-		roles[role] = {
-			model: typeof override.model === "string" ? override.model : roles[role].model,
-			thinking: THINKING_LEVELS.has(override.thinking)
-				? override.thinking
-				: roles[role].thinking,
-		};
-	}
-	return {
-		version: typeof parsed?.version === "number" ? parsed.version : DEFAULT_SETTINGS.version,
-		roles,
-	};
-}
-
-function splitModelReference(reference: string): { provider: string; model: string } | null {
-	const slash = reference.indexOf("/");
-	if (slash <= 0 || slash === reference.length - 1) return null;
-	return { provider: reference.slice(0, slash), model: reference.slice(slash + 1) };
-}
-
-function advisorArtifact(role: AdvisorRole, runDir: string): string {
-	return runDir === "kotodute/"
-		? `kotodute/advice/${role}.md`
-		: `${runDir.replace(/\/$/, "")}/${role}-advice.md`;
-}
-
-function textFromAssistantMessage(message: any): string {
-	if (message?.role !== "assistant") return "";
-	if (typeof message.content === "string") return message.content;
-	if (!Array.isArray(message.content)) return "";
-
-	return message.content
-		.filter((part: any) => part?.type === "text" && typeof part.text === "string")
-		.map((part: any) => part.text)
-		.join("\n");
-}
-
-function resolveChildCwd(root: string, requested?: string): string | null {
-	const child = path.resolve(root, requested || ".");
-	const relative = path.relative(root, child);
-	if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) {
-		return child;
-	}
-	return null;
-}
-
-function projectRelative(root: string, candidate: unknown): string | null {
-	if (typeof candidate !== "string" || !candidate.trim()) return null;
-	const absolute = path.resolve(root, candidate);
-	const relative = path.relative(root, absolute);
-	if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return null;
-	return relative.split(path.sep).join("/");
-}
-
-function parseMarkdownFencedList(markdown: string, heading: string): string[] {
-	const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const section = markdown.match(
-		new RegExp(
-			`(?:^|\\r?\\n)##[ \\t]+${escaped}[ \\t]*\\r?\\n([\\s\\S]*?)(?=\\r?\\n##[ \\t]+|$)`,
-			"i",
-		),
-	);
-	if (!section) return [];
-
-	// Prose may explain the contract before the section's machine-readable fence.
-	const block = section[1].match(/```(?:text)?[ \t]*\r?\n([\s\S]*?)```/i);
-	if (!block) return [];
-	return block[1]
-		.split("\n")
-		.map((line) => line.trim())
-		.filter((line) => line && !line.startsWith("#"));
-}
-
-function readScopeListAt(root: string, runDir: string, heading: string): string[] {
-	try {
-		const scopePath = runDir === "kotodute/"
-			? "kotodute/scope.md"
-			: `${runDir.replace(/\/$/, "")}/scope.md`;
-		const scope = fs.readFileSync(path.join(root, scopePath), "utf8");
-		return parseMarkdownFencedList(scope, heading);
-	} catch {
-		return [];
-	}
-}
-
-function readScopeList(root: string, heading: string): string[] {
-	return readScopeListAt(root, process.env.PPG_RUN_DIR || "kotodute/", heading);
-}
-
-function readMarkdownList(root: string, relativePath: string, heading: string): string[] {
-	try {
-		const task = fs.readFileSync(path.join(root, relativePath), "utf8");
-		return parseMarkdownFencedList(task, heading);
-	} catch {
-		return [];
-	}
-}
-
-function readMotokoList(root: string, heading: string): string[] {
-	return readMarkdownList(root, "kotodute/lily/motoko-scope.md", heading);
-}
-
-function readLilyStatus(root: string): string | null {
-	try {
-		const state = fs.readFileSync(path.join(root, "kotodute/lily/state.md"), "utf8");
-		const statusBlock = state.match(/## Status\s+([\s\S]*?)(?=\n## |\s*$)/i);
-		return (
-			statusBlock?.[1]
-				.replace(/<!--[\s\S]*?-->/g, "")
-				.trim()
-				.split(/\s+/)[0] || null
-		);
-	} catch {
-		return null;
-	}
-}
-
-function readMotokoScopeStatus(root: string): string | null {
-	try {
-		const scope = fs.readFileSync(path.join(root, "kotodute/lily/motoko-scope.md"), "utf8");
-		return scope.match(/^\*\*Status:\*\*\s+(\S+)/m)?.[1] || null;
-	} catch {
-		return null;
-	}
-}
-
-function globPattern(pattern: string): RegExp {
-	let result = "^";
-	for (let i = 0; i < pattern.length; i++) {
-		const char = pattern[i];
-		if (char === "*" && pattern[i + 1] === "*") {
-			result += ".*";
-			i++;
-		} else if (char === "*") {
-			result += "[^/]*";
-		} else {
-			result += char.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
-		}
-	}
-	return new RegExp(`${result}$`);
-}
-
-function pathMatches(pattern: string, relative: string): boolean {
-	const normalized = pattern.replace(/^\.\//, "");
-	if (normalized.endsWith("/")) return relative.startsWith(normalized);
-	return globPattern(normalized).test(relative);
-}
-
-function currentJournalPath(): string {
-	const now = new Date();
-	const month = String(now.getMonth() + 1).padStart(2, "0");
-	return `kotodute/journals/${now.getFullYear()}-${month}.md`;
-}
-
-function roleMayWrite(root: string, role: Role, relative: string): boolean {
-	const takeoverStage = role === "motoko"
-		? (process.env.PPG_TAKEOVER_STAGE as TakeoverStage | undefined)
-		: undefined;
-	if (role === "holo" || (role === "motoko" && !takeoverStage)) {
-		const runDir = process.env.PPG_RUN_DIR || "kotodute/";
-		return relative === advisorArtifact(role, runDir);
-	}
-	if (takeoverStage === "recon") {
-		return [
-			"kotodute/lily/motoko-scope.md",
-			"kotodute/lily/state.md",
-			"kotodute/issues.md",
-			"kotodute/handoff.md",
-			currentJournalPath(),
-		].includes(relative);
-	}
-	if (takeoverStage === "execute") {
-		const records = [
-			"kotodute/lily/state.md",
-			"kotodute/issues.md",
-			"kotodute/handoff.md",
-			"kotodute/human-todo.md",
-			currentJournalPath(),
-		];
-		if (records.includes(relative)) return true;
-		if (
-			relative === "kotodute/lily/task.md" ||
-			relative === "kotodute/lily/motoko-scope.md"
-		) {
-			return false;
-		}
-		const denied = readMotokoList(root, "Denied Files / Areas");
-		if (denied.some((pattern) => pathMatches(pattern, relative))) return false;
-		return readMotokoList(root, "Allowed Files / Areas").some((pattern) =>
-			pathMatches(pattern, relative),
-		);
-	}
-
-	if (
-		["kotodute/issues.md", "kotodute/handoff.md", "kotodute/run-log.md"].includes(relative) ||
-		relative.startsWith("kotodute/journals/")
-	) {
-		return false;
-	}
-
-	const runDir = process.env.PPG_RUN_DIR || "kotodute/";
-	const roleHandoff = runDir === "kotodute/"
-		? `kotodute/handoff/${role}.koto`
-		: `${runDir.replace(/\/$/, "")}/${role}-handoff.koto`;
-	const humanTodo = runDir === "kotodute/"
-		? "kotodute/human-todo.md"
-		: `${runDir.replace(/\/$/, "")}/human-todo.md`;
-	const common = [roleHandoff, humanTodo];
-	if (common.includes(relative)) return true;
-
-	if (role === "blossom") {
-		const scopePath = runDir === "kotodute/"
-			? "kotodute/scope.md"
-			: `${runDir.replace(/\/$/, "")}/scope.md`;
-		return relative === scopePath;
-	}
-	if (role === "buttercup") {
-		if (readScopeList(root, "Denied Paths").some((pattern) => pathMatches(pattern, relative))) {
-			return false;
-		}
-		return readScopeList(root, "Reviewer Test Paths").some((pattern) =>
-			pathMatches(pattern, relative),
-		);
-	}
-
-	if (readScopeList(root, "Denied Paths").some((pattern) => pathMatches(pattern, relative))) {
-		return false;
-	}
-	return readScopeList(root, "Allowed Paths").some((pattern) => pathMatches(pattern, relative));
-}
-
-function registerChildGuards(pi: any, role: Role) {
-	pi.on("tool_call", async (event: any) => {
-		const root = process.cwd();
-
-		if (event.toolName === "bash") {
-			const command = String(event.input?.command || "");
-			const takeoverStage = process.env.PPG_TAKEOVER_STAGE as TakeoverStage | undefined;
-			if (role === "motoko" && takeoverStage === "recon") {
-				return {
-					block: true,
-					reason: "Motoko reconnaissance is read-only and may not execute bash",
-				};
-			}
-			if (/^python3 powerpuff\/templates\/common\/scripts\/koto-check\.py [^;&|<>]+$/.test(command)) {
-				return undefined;
-			}
-			if (/(^|[;&|\s])git\s+push(\s|$)/.test(command)) {
-				return { block: true, reason: "git push is human-only; add a Kotodute TODO" };
-			}
-			if (/\bgit\s+reset\s+--hard\b|\bgit\s+(clean|filter-branch)\b/.test(command)) {
-				return { block: true, reason: "destructive git is human-only" };
-			}
-			if (/(^|[;&|\s])rm\s+-[^\s]*r[^\s]*f|\brm\s+--recursive\s+--force\b/.test(command)) {
-				return { block: true, reason: "recursive forced deletion is human-only" };
-			}
-			if (/\b(npm|pnpm|yarn|bun)\s+(i|install|add|remove)\b|\b(pip|pip3)\s+install\b/.test(command)) {
-				return {
-					block: true,
-					reason: "dependency changes require a human in child-process mode; add a Kotodute TODO",
-				};
-			}
-			if (/kotodute\/(scope|issues|handoff|human-todo|run-log)\.md|kotodute\/journals\/|kotodute\/lily\/(task|state|motoko-scope)\.md|powerpuff\/|\.pi\/|\.vibe\/|\.claude\/|\.opencode\//.test(command)) {
-				return { block: true, reason: "bash access to protected workflow paths is blocked; use read/write tools" };
-			}
-			if (role === "motoko" && takeoverStage === "execute") {
-				if (/[\n;&|<>`]|[$][(]/.test(command)) {
-					return {
-						block: true,
-						reason: "Motoko takeover commands must be single commands without shell composition",
-					};
-				}
-				const allowedCommands = readMotokoList(root, "Allowed Commands");
-				if (!allowedCommands.includes(command.trim())) {
-					return {
-						block: true,
-						reason: "Motoko may run only exact commands approved in kotodute/lily/motoko-scope.md",
-					};
-				}
-			}
-			if (role === "bubbles" || role === "buttercup") {
-				const heading = role === "bubbles" ? "Allowed Commands" : "Reviewer Commands";
-				const allowedCommands = readScopeList(root, heading);
-				if (!allowedCommands.includes(command.trim())) {
-					return {
-						block: true,
-						reason: `${role} may run only exact commands listed under ${heading} in the active scope`,
-					};
-				}
-			}
-			return undefined;
-		}
-
-		if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
-
-		const relative = projectRelative(root, event.input?.path ?? event.input?.file_path);
-		if (!relative) {
-			return { block: true, reason: "writes must stay inside the project root" };
-		}
-		if (
-			relative === ".env" ||
-			relative.startsWith(".git/") ||
-			relative.startsWith(".pi/") ||
-			relative.startsWith(".vibe/") ||
-			relative.startsWith(".claude/") ||
-			relative.startsWith(".opencode/") ||
-			relative.startsWith("powerpuff/") ||
-			relative.startsWith("openspec/specs/")
-		) {
-			return { block: true, reason: `protected path: ${relative}` };
-		}
-		if (!roleMayWrite(root, role, relative)) {
-			return { block: true, reason: `${role} may not write outside its role/scope: ${relative}` };
-		}
-		return undefined;
-	});
-}
-
-export default function powerpuffExtension(pi: any) {
-	// Delegated children load project extensions too. Do not let a role spawn
-	// another Powerpuff tree and recursively amplify the run.
-	if (process.env.PPG_CHILD === "1") {
-		const role = process.env.PPG_ROLE as Role;
-		if (role in ROLE_CONFIG) registerChildGuards(pi, role);
-		return;
-	}
-
-	let motokoTakeoverApproval: {
-		token: string;
-		expiresAt: number;
-		stage: TakeoverStage;
-	} | null = null;
-
-	pi.registerTool({
-		name: "powerpuff_dispatch",
-		label: "Powerpuff Dispatch",
-		description:
-			"Delegate a Powerpuff worker or advisor to a fresh Pi process. The child uses its configured model/thinking profile, isolated context, a role-specific tool allowlist, and durable Kotodute output.",
-		promptSnippet:
-			"powerpuff_dispatch: run Holo, Motoko, Blossom, Bubbles, or Buttercup in an isolated Pi process",
-		promptGuidelines: [
-			"Use powerpuff_dispatch for the Misato workflow, or for a Lily to Motoko takeover after the matching user command.",
-			"Run Blossom, Bubbles, and Buttercup sequentially unless their scopes and working directories are disjoint.",
-			"Use Holo only for material business questions and Motoko only for material R&D or architecture decisions.",
-			"Misato uses Motoko as an advisor. Lily may dispatch Motoko only as a user-approved sequential takeover: recon after /motoko-takeover, execution after /motoko-execute. Lily must stop first.",
-			"Always pass the active OpenSpec change id when one exists.",
-		],
-		parameters: DispatchParams,
-
-		async execute(
-			_toolCallId: string,
-			params: {
-				requester: Requester;
-				role: Role;
-				task: string;
-				takeover?: boolean;
-				takeoverStage?: TakeoverStage;
-				approvalToken?: string;
-				change?: string;
-				runDir?: string;
-				cwd?: string;
-			},
-			signal: AbortSignal | undefined,
-			onUpdate: ((result: any) => void) | undefined,
-			ctx: any,
-		) {
-			const root = path.resolve(ctx.cwd);
-			const takeover = params.requester === "lily" && params.role === "motoko" && params.takeover === true;
-			const takeoverStage = takeover ? params.takeoverStage : undefined;
-			if (params.requester === "lily" && !takeover) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: "Rejected: Lily may dispatch only a user-approved Motoko takeover.",
-						},
-					],
-					details: { requester: params.requester, role: params.role },
-					isError: true,
-				};
-			}
-			if (params.requester === "misato" && params.takeover) {
-				return {
-					content: [
-						{
-							type: "text",
-							text: "Rejected: takeover mode is reserved for the Lily to Motoko handoff.",
-						},
-					],
-					details: { requester: params.requester, role: params.role },
-					isError: true,
-				};
-			}
-			if (takeover) {
-				const approval = motokoTakeoverApproval;
-				if (
-					!takeoverStage ||
-					!approval ||
-					approval.expiresAt < Date.now() ||
-					approval.stage !== takeoverStage ||
-					params.approvalToken !== approval.token
-				) {
-					return {
-						content: [
-							{
-								type: "text",
-								text: "Rejected: Motoko takeover requires a fresh approval from the matching user command.",
-							},
-						],
-						details: { requester: params.requester, role: params.role },
-						isError: true,
-					};
-				}
-			}
-			const childCwd = resolveChildCwd(root, params.cwd);
-			if (!childCwd) {
-				return {
-					content: [{ type: "text", text: "Rejected: cwd must stay inside the project root." }],
-					details: { role: params.role },
-					isError: true,
-				};
-			}
-
-			const roleDefinition = ROLE_CONFIG[params.role];
-			const warmup = path.join(root, roleDefinition.warmup);
-			if (!fs.existsSync(warmup)) {
-				return {
-					content: [{ type: "text", text: `Missing role instructions: ${roleDefinition.warmup}` }],
-					details: { role: params.role },
-					isError: true,
-				};
-			}
-
-			let settings: PowerpuffSettings;
-			try {
-				settings = loadPowerpuffSettings(root);
-			} catch (error: any) {
-				return {
-					content: [{ type: "text", text: `Invalid .pi/powerpuff.json: ${error.message}` }],
-					details: { role: params.role },
-					isError: true,
-				};
-			}
-
-			const profile = settings.roles[params.role];
-			const modelReference = splitModelReference(profile.model);
-			if (!modelReference) {
-				return {
-					content: [{ type: "text", text: `Invalid model reference for ${params.role}: ${profile.model}` }],
-					details: { role: params.role },
-					isError: true,
-				};
-			}
-			const registeredModel = ctx.modelRegistry?.find(modelReference.provider, modelReference.model);
-			if (!registeredModel) {
-				return {
-					content: [{ type: "text", text: `Configured model not found: ${profile.model}` }],
-					details: { role: params.role, model: profile.model },
-					isError: true,
-				};
-			}
-			if (!ctx.modelRegistry.hasConfiguredAuth(registeredModel)) {
-				return {
-					content: [{ type: "text", text: `No configured authentication for ${profile.model}` }],
-					details: { role: params.role, model: profile.model },
-					isError: true,
-				};
-			}
-
-			const model = profile.model;
-			const thinking = profile.thinking;
-			const runDir = takeover ? "kotodute/lily/" : params.runDir || "kotodute/";
-			if (params.role === "bubbles") {
-				if (readScopeListAt(root, runDir, "Allowed Paths").length === 0) {
-					return {
-						content: [{
-							type: "text",
-							text: "Rejected: Bubbles requires a persisted formal scope with at least one Allowed Path. Dispatch Blossom for a complete Powerpuff contract.",
-						}],
-						details: { role: params.role, runDir },
-						isError: true,
-					};
-				}
-				if (readScopeListAt(root, runDir, "Allowed Commands").length === 0) {
-					return {
-						content: [{
-							type: "text",
-							text: "Rejected: Bubbles requires exact Allowed Commands in the persisted scope.",
-						}],
-						details: { role: params.role, runDir },
-						isError: true,
-					};
-				}
-			}
-			if (params.role === "buttercup") {
-				if (readScopeListAt(root, runDir, "Reviewer Test Paths").length === 0) {
-					return {
-						content: [{
-							type: "text",
-							text: "Rejected: Buttercup requires explicit Reviewer Test Paths in the persisted scope.",
-						}],
-						details: { role: params.role, runDir },
-						isError: true,
-					};
-				}
-				if (readScopeListAt(root, runDir, "Reviewer Commands").length === 0) {
-					return {
-						content: [{
-							type: "text",
-							text: "Rejected: Buttercup requires exact Reviewer Commands in the persisted scope.",
-						}],
-						details: { role: params.role, runDir },
-						isError: true,
-					};
-				}
-			}
-			const changePath = params.change ? `openspec/changes/${params.change}/` : "not specified";
-			const isAdvisor = params.role === "holo" || (params.role === "motoko" && !takeover);
-			const artifact = takeover
-				? takeoverStage === "recon"
-					? "kotodute/lily/motoko-scope.md"
-					: "kotodute/handoff.md"
-				: isAdvisor
-					? advisorArtifact(params.role as AdvisorRole, runDir)
-					: runDir === "kotodute/"
-						? `kotodute/handoff/${params.role}.koto`
-						: `${runDir.replace(/\/$/, "")}/${params.role}-handoff.koto`;
-			const requesterName = params.requester === "lily" ? "Aoi Riri" : "Misato";
-
-			const childPrompt = [
-				`You are Powerpuff role ${params.role}.`,
-				`Project root: ${root}`,
-				`Run directory: ${runDir}`,
-				`OpenSpec change: ${changePath}`,
-				`Runtime profile: ${model} / ${thinking}. Record this profile in the durable output for auditability.`,
-				`Read and obey ${roleDefinition.warmup}.`,
-				`Task from ${requesterName}: ${params.task}`,
-				takeoverStage === "recon"
-					? "The user explicitly approved reconnaissance. Lily has stopped. Read the whole project as needed to reconstruct the system, root cause, and real control points. Do not modify product files and do not run bash. Write an evidence-backed execution proposal to kotodute/lily/motoko-scope.md, set its Status to READY_FOR_APPROVAL, set kotodute/lily/state.md to AWAITING_MOTOKO_EXECUTION_APPROVAL, append evidence to the current project journal, update shared durable issues when needed, and keep kotodute/handoff.md short. Stop without implementing."
-					: takeoverStage === "execute"
-					? "The user reviewed kotodute/lily/motoko-scope.md and explicitly approved execution. Lily remains stopped. Treat that file as the frozen contract. Implement and verify directly within its allowed files and exact allowed commands, append details to the current project journal, update shared durable issues when needed, set kotodute/lily/state.md to a final non-awaiting status, and keep kotodute/handoff.md to current owner, task, status, source, active blocker, and one next action. Do not delegate or silently expand scope."
-					: isAdvisor
-					? `This is advisory work only. Do not modify OpenSpec or product files. Write a decision memo to ${artifact} with assumptions, evidence, options, recommendation, confidence, and unresolved questions; then return a concise status to Misato.`
-					: `Write the durable handoff to ${artifact}, validate it when bash is available, then return a concise status to Misato.`,
-			].join("\n");
-
-			const childTools = takeoverStage === "recon"
-				? "read,edit,write,grep,find,ls"
-				: takeoverStage === "execute"
-				? "read,bash,edit,write,grep,find,ls"
-				: roleDefinition.tools;
-			const args = [
-				"--mode",
-				"json",
-				"-p",
-				"--no-session",
-				"--approve",
-				"--tools",
-				childTools,
-				"--append-system-prompt",
-				warmup,
-			];
-			args.push("--model", model);
-			args.push("--thinking", thinking);
-			args.push(childPrompt);
-
-			// Consume the approval before spawning so one slash-command approval
-			// cannot authorize parallel or repeated takeovers.
-			if (takeover) motokoTakeoverApproval = null;
-
-			const invocation = getPiInvocation(args);
-			let stderr = "";
-			let buffer = "";
-			let finalText = "";
-			let turns = 0;
-			let cost = 0;
-			let aborted = false;
-
-			const exitCode = await new Promise<number>((resolve) => {
-				const child = spawn(invocation.command, invocation.args, {
-					cwd: childCwd,
-					shell: false,
-					stdio: ["ignore", "pipe", "pipe"],
-					env: {
-						...process.env,
-						PPG_CHILD: "1",
-						PPG_ROLE: params.role,
-						PPG_RUN_DIR: runDir,
-						PPG_OPENSPEC_CHANGE: params.change || "",
-						PPG_TAKEOVER: takeover ? "1" : "0",
-						PPG_TAKEOVER_STAGE: takeoverStage || "",
-					},
-				});
-
-				const processLine = (line: string) => {
-					if (!line.trim()) return;
-					let event: any;
-					try {
-						event = JSON.parse(line);
-					} catch {
-						return;
-					}
-
-					if (event.type === "message_end" && event.message) {
-						const text = textFromAssistantMessage(event.message);
-						if (text) {
-							finalText = text;
-							turns++;
-							onUpdate?.({
-								content: [{ type: "text", text: `${params.role}: ${text}` }],
-								details: { role: params.role, model, thinking, turns, cost },
-							});
-						}
-						cost += event.message.usage?.cost?.total || 0;
-					}
-				};
-
-				child.stdout.on("data", (chunk) => {
-					buffer += chunk.toString();
-					const lines = buffer.split("\n");
-					buffer = lines.pop() || "";
-					for (const line of lines) processLine(line);
-				});
-				child.stderr.on("data", (chunk) => {
-					stderr += chunk.toString();
-				});
-				child.on("close", (code) => {
-					if (buffer.trim()) processLine(buffer);
-					resolve(code ?? 1);
-				});
-				child.on("error", (error) => {
-					stderr += error.message;
-					resolve(1);
-				});
-
-				const stopChild = () => {
-					aborted = true;
-					child.kill("SIGTERM");
-					setTimeout(() => {
-						if (!child.killed) child.kill("SIGKILL");
-					}, 5000);
-				};
-				if (signal?.aborted) stopChild();
-				else signal?.addEventListener("abort", stopChild, { once: true });
-			});
-
-			const details = {
-				requester: params.requester,
-				role: params.role,
-				takeover,
-				takeoverStage,
-				change: params.change,
-				runDir,
-				artifact,
-				model,
-				thinking,
-				turns,
-				cost,
-				exitCode,
-			};
-
-			if (aborted || exitCode !== 0 || !finalText) {
-				const reason = aborted ? "aborted" : stderr.trim() || `child exited with code ${exitCode}`;
-				return {
-					content: [{ type: "text", text: `${params.role} failed: ${reason}` }],
-					details,
-					isError: true,
-				};
-			}
-
-			return {
-				content: [{ type: "text", text: `[${params.role} · ${model} · ${thinking}]\n\n${finalText}` }],
-				details,
-			};
-		},
-	});
-
-	pi.registerCommand("motoko-takeover", {
-		description: "Approve Motoko reconnaissance for a Lily task",
-		handler: async (args: string, ctx: any) => {
-			if (!ctx.isIdle()) {
-				ctx.ui.notify(
-					"Pi is busy; approve Motoko reconnaissance only after Lily has stopped.",
-					"warning",
-				);
-				return;
-			}
-			const root = path.resolve(ctx.cwd);
-			if (!fs.existsSync(path.join(root, "kotodute/lily/state.md"))) {
-				ctx.ui.notify("No Lily takeover state found.", "error");
-				return;
-			}
-			if (readLilyStatus(root) !== "AWAITING_MOTOKO_APPROVAL") {
-				ctx.ui.notify(
-					"Lily has not stopped with AWAITING_MOTOKO_APPROVAL.",
-					"error",
-				);
-				return;
-			}
-			if (!fs.existsSync(path.join(root, "kotodute/lily/motoko-scope.md"))) {
-				ctx.ui.notify("No Motoko scope template found.", "error");
-				return;
-			}
-			const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-			motokoTakeoverApproval = {
-				token,
-				expiresAt: Date.now() + 10 * 60 * 1000,
-				stage: "recon",
-			};
-			const task = args.trim() || "Investigate the frozen Lily task and propose the safest precise execution scope.";
-			ctx.ui.notify(
-				"Motoko reconnaissance approved for one dispatch; Lily remains stopped.",
-				"info",
-			);
-			pi.sendUserMessage(
-				`The user explicitly approved Motoko reconnaissance. Call powerpuff_dispatch exactly once with requester "lily", role "motoko", takeover true, takeoverStage "recon", approvalToken "${token}", runDir "kotodute/lily/", and task "${task}". Do not implement in the parent context. After Motoko stops, ask the user to review kotodute/lily/motoko-scope.md and invoke /motoko-execute if satisfied.`,
-			);
-		},
-	});
-
-	pi.registerCommand("motoko-execute", {
-		description: "Approve Motoko execution inside the reviewed reconnaissance scope",
-		handler: async (args: string, ctx: any) => {
-			if (!ctx.isIdle()) {
-				ctx.ui.notify(
-					"Pi is busy; approve execution only after Motoko reconnaissance has stopped.",
-					"warning",
-				);
-				return;
-			}
-			const root = path.resolve(ctx.cwd);
-			if (readLilyStatus(root) !== "AWAITING_MOTOKO_EXECUTION_APPROVAL") {
-				ctx.ui.notify(
-					"Motoko reconnaissance has not stopped with AWAITING_MOTOKO_EXECUTION_APPROVAL.",
-					"error",
-				);
-				return;
-			}
-			if (readMotokoScopeStatus(root) !== "READY_FOR_APPROVAL") {
-				ctx.ui.notify(
-					"kotodute/lily/motoko-scope.md is not READY_FOR_APPROVAL.",
-					"error",
-				);
-				return;
-			}
-			if (readMotokoList(root, "Allowed Files / Areas").length === 0) {
-				ctx.ui.notify(
-					"Motoko must propose at least one allowed file or area before execution.",
-					"error",
-				);
-				return;
-			}
-			const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-			motokoTakeoverApproval = {
-				token,
-				expiresAt: Date.now() + 10 * 60 * 1000,
-				stage: "execute",
-			};
-			const task = args.trim() || "Execute and verify the approved Motoko scope.";
-			ctx.ui.notify(
-				"Motoko execution approved for one dispatch; Lily remains stopped.",
-				"info",
-			);
-			pi.sendUserMessage(
-				`The user reviewed kotodute/lily/motoko-scope.md and explicitly approved execution. Call powerpuff_dispatch exactly once with requester "lily", role "motoko", takeover true, takeoverStage "execute", approvalToken "${token}", runDir "kotodute/lily/", and task "${task}". Do not implement in the parent context.`,
-			);
-		},
-	});
-
-	pi.registerCommand("ppg-run", {
-		description: "Run an OpenSpec change through Powerpuff using Pi",
-		handler: async (args: string, ctx: any) => {
-			const change = args.trim();
-			if (!change) {
-				ctx.ui.notify("Usage: /ppg-run <openspec-change-id>", "warning");
-				return;
-			}
-			if (!ctx.isIdle()) {
-				ctx.ui.notify("Pi is busy; run /ppg-run when the current turn finishes.", "warning");
-				return;
-			}
-			let settings: PowerpuffSettings;
-			try {
-				settings = loadPowerpuffSettings(ctx.cwd);
-			} catch (error: any) {
-				ctx.ui.notify(`Invalid .pi/powerpuff.json: ${error.message}`, "error");
-				return;
-			}
-			const profile = settings.roles.misato;
-			const modelReference = splitModelReference(profile.model);
-			if (!modelReference) {
-				ctx.ui.notify(`Invalid Misato model reference: ${profile.model}`, "error");
-				return;
-			}
-			const model = ctx.modelRegistry.find(modelReference.provider, modelReference.model);
-			if (!model) {
-				ctx.ui.notify(`Misato model not found: ${profile.model}`, "error");
-				return;
-			}
-			const switched = await pi.setModel(model);
-			if (!switched) {
-				ctx.ui.notify(`No configured authentication for ${profile.model}`, "error");
-				return;
-			}
-			pi.setThinkingLevel(profile.thinking);
-			ctx.ui.notify(`Misato: ${profile.model} / ${profile.thinking}`, "info");
-			pi.sendUserMessage(
-				`Use the ppg-misato skill to execute OpenSpec change "${change}". Route by complexity, call Holo or Motoko only when their decision lens is materially relevant, and use powerpuff_dispatch with requester "misato" for every delegated role. Do not implement role work in the parent context.`,
-			);
-		},
-	});
+  if (child) return; // Never register user entry/approval commands in workers.
+  const command = (name: string, description: string, handler: (args: string, ctx: any) => Promise<void>) => pi.registerCommand(name, {
+    description,
+    handler: async (args, ctx) => { try { await handler(args, ctx); } catch (error: any) { ctx.ui.notify(error.message, "error"); } },
+  });
+  command("ppg-run", "Start with Motoko commander (GPT); delegate planning and execution to Misato", (args, ctx) => start("motoko", args, ctx));
+  command("ppg-misato", "Direct Misato entry; Motoko still reviews the assembled plan", (args, ctx) => start("misato", args, ctx));
+  command("ppg-lily", "User-selected lightweight planning; no delegation", (args, ctx) => start("lily", args, ctx));
+  command("lily-execute", "User approves Lily's exact task boundary; no Motoko review needed", async (_args, ctx) => {
+    if (!ctx.isIdle()) throw new Error("Wait for Lily to stop planning");
+    idle();
+    if (!identity || identity.role !== "lily" || identity.phase !== "plan") throw new Error("Start /ppg-lily first");
+    if (!ctx.hasUI) throw new Error("Lily execution requires interactive user confirmation");
+    const text = readProject(identity.root, "kotodute/lily/task.md");
+    const contract = parseContract(text, true);
+    const accepted = await ctx.ui.confirm("Approve Lily's bounded task?", `${text}\n\nNo delegation, secrets, dependency changes or scope expansion. Approval expires on task change, /reload or owner switch.`);
+    if (!accepted) return;
+    if (hash(readProject(identity.root, "kotodute/lily/task.md")) !== hash(text)) throw new Error("Task changed during approval; review again");
+    identity.phase = "execute"; identity.lily = { contract, hash: hash(text) }; finished = false;
+    activateTools();
+    writeRecord(identity.root, "kotodute/lily/state.md", "# Lily State\n\n## Status\nEXECUTING\n");
+    pi.sendUserMessage("The user approved the displayed Lily task. Execute only inside the immutable boundary, self-check, update shared records, then powerpuff_finish. Stop and report if the task exceeds lightweight risk.");
+  });
+  command("ppg-stop", "End the active owner, revoke approvals and restore normal Pi tools", async (_args, ctx) => {
+    if (!ctx.isIdle() || busy) throw new Error("Press Escape and wait for the child tree to stop first");
+    releaseLock(); identity = undefined; fatal = ""; resetRun();
+    pi.appendEntry("powerpuff-owner", { role: null });
+    if (previousTools) pi.setActiveTools(previousTools);
+    previousTools = undefined;
+    ctx.ui.notify("Powerpuff stopped; approvals revoked. Normal Pi tools restored.", "info");
+  });
+  for (const name of ["motoko-takeover", "motoko-execute"]) command(name, "Legacy solo rescue reserved; not enabled in Pi v2", async () => {
+    throw new Error("Solo rescue is reserved, not enabled. Preserve Lily evidence, /ppg-stop, then /ppg-run to escalate through the reviewed pipeline.");
+  });
 }

@@ -5,6 +5,8 @@ system_prompt_id = "buttercup"
 safety = "safe"
 
 # Read everything; write tests + handoff only; run tests. No search_replace - never edits implementation.
+# `enabled_tools` is the exhaustive allowlist: search_replace and MCP tools are out
+# because they are absent from it, not because disabled_tools lists them.
 enabled_tools = ["read_file", "grep", "list_dir", "write_file", "bash"]
 disabled_tools = ["search_replace", "mcp_*"]
 

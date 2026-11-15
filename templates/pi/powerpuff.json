@@ -1,29 +1,19 @@
 {
-  "version": 1,
+  "version": 2,
   "roles": {
-    "misato": {
-      "model": "openai-codex/gpt-5.6-sol",
-      "thinking": "high"
-    },
-    "holo": {
-      "model": "openai-codex/gpt-5.6-sol",
-      "thinking": "xhigh"
-    },
-    "motoko": {
-      "model": "openai-codex/gpt-5.6-sol",
-      "thinking": "xhigh"
-    },
-    "blossom": {
-      "model": "mistral/mistral-medium-3.5",
-      "thinking": "high"
-    },
-    "bubbles": {
-      "model": "mistral/mistral-medium-3.5",
-      "thinking": "high"
-    },
-    "buttercup": {
-      "model": "mistral/mistral-medium-3.5",
-      "thinking": "high"
-    }
+    "motoko": { "model": "openai-codex/gpt-6-astra", "thinking": "high" },
+    "misato": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
+    "blossom": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
+    "bubbles": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
+    "buttercup": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
+    "lily": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
+    "holo": { "model": "openai-codex/gpt-6-astra", "thinking": "high" }
+  },
+  "limits": {
+    "maxChildCalls": 24,
+    "maxReviewCycles": 2,
+    "timeoutSeconds": 1200,
+    "maxTurns": 64,
+    "maxCostUsd": 10
   }
 }

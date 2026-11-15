@@ -4,8 +4,9 @@ description = "Orchestrator / Router for the Powerpuff workflow. Splits work, ro
 system_prompt_id = "misato"
 safety = "neutral"
 
-# Misato reads, plans, dispatches, and seeds run namespaces (scope.md, run dir).
+# Misato reads, plans, dispatches, and seeds run namespaces (kotodute/scope.md, run dir).
 enabled_tools = ["read_file", "grep", "list_dir", "write_file", "search_replace", "bash", "task"]
+disabled_tools = ["mcp_*"]
 
 [tools.task]
 permission = "always"

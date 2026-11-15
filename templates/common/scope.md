@@ -1,6 +1,6 @@
 # Task Scope
 
-<!-- Blossom fills this in at the start of each task. In parallel (vibe) mode this file lives at kotodute/runs/<task-id>/scope.md. -->
+<!-- Blossom owns kotodute/plans/<batch>/tasks/<task-id>/scope.md. Misato owns the coarse plan; Motoko reviews the assembled plan and contracts before execution. -->
 
 ## OpenSpec Change
 
@@ -73,12 +73,11 @@ git diff
 
 ## Operation Tiers
 
-Defaults are enforced by the harness permission layer; list task-specific adjustments here.
+Pi enforces role/contract whitelists and global protected paths. This section cannot weaken runtime restrictions or grant human-only capabilities.
 
-### Ask (medium risk - the harness prompts the human; the answer is the approval)
+### Human decision required (Pi does not provide implicit ask prompts)
 
-- install or remove dev dependencies / modify lockfiles
-- local database migrations
+- dependency/lockfile changes and local database migrations: stop and request human handling; do not add a command here and treat that as approval
 <!-- add task-specific items -->
 
 ### Human-only (deny - agents never execute these; they go through human-todo.md and a human runs them personally)
