@@ -74,7 +74,7 @@ install_pi() {
   for role in motoko misato blossom bubbles buttercup lily holo; do
     managed "templates/pi/skills/$role.md" ".pi/skills/ppg-$role/SKILL.md"
   done
-  note "Pi: /ppg-run (Motoko), /ppg-misato (direct), /ppg-lily (lightweight)"
+  note "Pi: /ppg-advisor (Motoko), /ppg-misato (direct), /ppg-lily (lightweight)"
 }
 install_claude() {
   managed templates/claude/powerpuff.pending.json .claude/powerpuff.pending.json

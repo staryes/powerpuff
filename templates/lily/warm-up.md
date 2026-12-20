@@ -28,7 +28,7 @@ Changing the approved task revokes execution authority; reload, restart and owne
 
 If work needs broad uncertain root-cause exploration, cross-subsystem changes, security analysis, migration, public-contract or architecture decisions, STOP. Preserve the problem, evidence, current edits, hard boundaries and unknowns. Update shared handoff/issues/journal, then finish `blocked`; the runtime records ESCALATION_REQUIRED.
 
-The user can `/ppg-stop`, then `/ppg-run` to discuss the frozen problem with Motoko. The normal upgrade path is Motoko direction -> Misato decomposition -> Blossom contracts -> Motoko review -> execution. Lily never invokes another entry herself.
+The user can `/ppg-stop`, then `/ppg-advisor` to discuss the frozen problem with Motoko. The normal upgrade path is Motoko direction -> Misato decomposition -> Blossom contracts -> Motoko review -> execution. Lily never invokes another entry herself.
 
 The old `/motoko-takeover` / `/motoko-execute` solo rescue is reserved, not enabled in Pi v2. Legacy takeover files are historical evidence, never live authorization.
 

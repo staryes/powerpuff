@@ -51,10 +51,10 @@ pi --approve
 在 Pi：
 
 ```text
-/ppg-run 討論並實作這個任務（也可以附 OpenSpec change id）
+/ppg-advisor 討論並實作這個任務（也可以附 OpenSpec change id）
 ```
 
-`/ppg-run` 切換主 session 至素子；她派出 Mistral 美里，後者可再派花花／泡泡／毛毛。每個 child 是獨立 Pi process。工具層只允許固定派遣樹，不能靠自填 requester 冒充角色。
+`/ppg-advisor` 切換主 session 至素子；她派出 Mistral 美里，後者可再派花花／泡泡／毛毛。每個 child 是獨立 Pi process。工具層只允許固定派遣樹，不能靠自填 requester 冒充角色。
 
 派工前素子會先 grill 你（[templates/common/grill.md](templates/common/grill.md)）：每輪把當下問得出來、且會改變計畫的決定一次問完，每題附她的建議答案；查得到的事實她自己查，不問你。沒有待決定的事就不問。你隨時可以說「夠了」，剩下沒決定的會以 Assumptions 寫進 `brief.md`，而不是留在她腦中。
 
@@ -103,7 +103,7 @@ Pi 會顯示整份 task 請你確認，再捕捉不可自行擴張的檔案／�
 
 ```text
 /ppg-stop
-/ppg-run 根據莉莉留下的問題與證據重新規劃
+/ppg-advisor 根據莉莉留下的問題與證據重新規劃
 ```
 
 一個專案同時只有一個 Powerpuff entry owner。Root session 持有 `.pi/powerpuff-owner.lock`，防止另一個 Powerpuff session 同時接管。正常 shutdown/reload 會釋放；強制終止留下的 stale lock 必須先檢查 `owner.json` 的 PID 再人工移除。

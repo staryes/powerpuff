@@ -3,7 +3,7 @@
 Offline tests do not call GPT/Mistral APIs. Run this in a disposable repo with no credentials/product data beyond the required model auth; model calls incur cost.
 
 1. Vendor framework as `powerpuff/`, attach Pi, run doctor. Confirm `pi --list-models` lists the configured profiles and both providers have auth.
-2. Start `pi --approve`, `/ppg-run` a tiny fixture-only task. Verify the root profile is GPT Astra, Misato and Blossom child profiles are Mistral Medium 3.5.
+2. Start `pi --approve`, `/ppg-advisor` a tiny fixture-only task. Verify the root profile is GPT Astra, Misato and Blossom child profiles are Mistral Medium 3.5.
 3. Before plan review, ask for Bubbles execution: it must fail. Ask Misato to approve its own plan or delegate Lily/Motoko: it must fail.
 4. Have Misato create a plan and Blossom a contract. Check `powerpuff_inspect_plan` launches a separate GPT reviewer child (goldfish) and returns its verdict, and that `review.json` records it. Check Motoko reads the plan and scopes, answers the goldfish findings from the files, returns a reasoned decision, then delegates execution. Give a deliberately vague task once: Motoko should ask numbered questions with recommended answers before dispatching, and write the answers into `brief.md`. Bubbles and Buttercup must be separate child contexts.
 5. Change a reviewed scope from a separate terminal before dispatch: execution must fail. Re-plan/review, then verify ordinary implementation findings can retry, non-implementation findings stop, dependencies wait for review and cycles are bounded.
