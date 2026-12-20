@@ -7,6 +7,8 @@ import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { reviewTree } from '../templates/pi/lib/worktree.ts';
 import * as policy from '../templates/pi/lib/policy.ts';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(ROOT, 'templates/pi/extensions/powerpuff.ts'), 'utf8');
@@ -41,7 +43,7 @@ async function harness(root, options = {}) {
     ui: { notify: text => notes.push(text), confirm: async () => options.confirm !== false },
     modelRegistry: { find: () => options.missingModel ? undefined : {}, hasConfiguredAuth: () => !options.missingAuth },
   };
-  const context = vm.createContext({ ...policy, fs, path, randomUUID, console: { error: text => notes.push(text) },
+  const context = vm.createContext({ ...policy, reviewTree, fs, path, randomUUID, console: { error: text => notes.push(text) },
     Type: new Proxy({}, { get: () => () => ({}) }),
     process: { env: options.child ? { PPG_CHILD: '1', PPG_CONTEXT: JSON.stringify(options.child) } : {}, cwd: () => root, pid: process.pid },
     AbortController,
@@ -218,4 +220,79 @@ test('invalid child identity fails closed; leaves have no entry/dispatch authori
   const leaf = await harness(root, { child: { root, role: 'blossom', phase: 'plan', depth: 2, batch: 'batch', taskId: 'one' } });
   assert.equal(leaf.commands.size, 0);
   await assert.rejects(leaf.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'escape' }), /Forbidden/);
+});
+
+const dailyScope = '## Goal\nFix fixture\n## Acceptance Criteria\nFixture check passes\n## Check Plan\nRun node tests/check.js\n## Allowed Files / Areas\n```text\nsrc/a.js\n```\n## Allowed Commands\n```text\nnode tests/check.js\nnode tools/format.js\n```\n## Reviewer Commands\n```text\nnode tests/check.js\n```\n';
+function dailyRepo(t) {
+  const root = setup(t);
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, '.gitignore'), '/kotodute/\n');
+  fs.writeFileSync(path.join(root, 'src/a.js'), 'old\n');
+  const git = (...args) => execFileSync('git', ['-C', root, ...args]);
+  git('init', '-q');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  return root;
+}
+async function beginDaily(root, h) {
+  await h.command('ppg-daily', 'fix the fixture');
+  const batch = h.entries.at(-1).data.batch;
+  const task = path.join(root, policy.batchDir(batch), 'task.md');
+  assert.ok(h.guard('write', { path: 'src/a.js' }).block);
+  assert.equal(h.guard('write', { path: policy.batchDir(batch) + '/task.md' }), undefined);
+  fs.writeFileSync(task, dailyScope);
+  await h.tool('powerpuff_finish', receipt('ready'));
+  await h.command('ppg-daily-execute');
+  return { batch, task };
+}
+test('Daily freezes scope and binds independent approval to the tested diff', async t => {
+  const root = dailyRepo(t), h = await harness(root); t.after(h.stop);
+  const { batch } = await beginDaily(root, h);
+  assert.equal(h.guard('write', { path: 'src/a.js' }), undefined);
+  assert.ok(h.guard('write', { path: 'src/other.js' }).block);
+  fs.writeFileSync(path.join(root, 'src/a.js'), 'fixed\n');
+  const result = await h.tool('powerpuff_finish', receipt('completed'));
+  assert.match(result.content[0].text, /Ready for human review/);
+  assert.equal(h.launches.length, 1);
+  const reviewer = h.launches[0];
+  assert.equal(reviewer.role, 'buttercup');
+  const saved = JSON.parse(fs.readFileSync(path.join(root, policy.batchDir(batch), 'daily-review.json')));
+  assert.equal(saved.digest, reviewTree(root, policy.batchDir(batch)).digest);
+  assert.equal(saved.receipt.status, 'approved');
+  const child = await harness(root, { child: reviewer }); t.after(child.stop);
+  assert.ok(child.guard('write', { path: 'src/a.js' }).block);
+  assert.ok(child.guard('bash', { command: 'node tools/format.js' }).block);
+  await assert.rejects(child.tool('powerpuff_finish', receipt('approved')), /successfully run every/);
+  child.events.get('tool_result')({ toolName: 'bash', input: { command: 'node tests/check.js' }, isError: true });
+  await assert.rejects(child.tool('powerpuff_finish', receipt('approved')), /successfully run every/);
+  child.events.get('tool_result')({ toolName: 'bash', input: { command: 'node tests/check.js' }, isError: false });
+  assert.match((await child.tool('powerpuff_finish', receipt('approved'))).details.receipt.evidence.at(-1), /Verified command/);
+});
+test('Daily blocks missing requirements and changes during review', async t => {
+  const root = dailyRepo(t);
+  const blocked = await harness(root); t.after(blocked.stop);
+  await blocked.command('ppg-daily', 'missing decision');
+  await blocked.tool('powerpuff_finish', { ...receipt('blocked'), findings: [{ type: 'requirement', description: 'missing target' }] });
+  await blocked.command('ppg-daily-execute');
+  assert.ok(blocked.guard('write', { path: 'src/a.js' }).block);
+  assert.equal(blocked.launches.length, 0);
+  await blocked.command('ppg-stop');
+  const raced = await harness(root, { runner: async () => {
+    fs.writeFileSync(path.join(root, 'src/a.js'), 'second edit\n');
+    return { receipt: receipt('approved'), cost: 0 };
+  } });
+  t.after(raced.stop);
+  const { batch } = await beginDaily(root, raced);
+  fs.writeFileSync(path.join(root, 'src/a.js'), 'fixed\n');
+  const result = await raced.tool('powerpuff_finish', receipt('completed'));
+  assert.match(result.content[0].text, /diff changed during independent review/);
+  assert.equal(fs.existsSync(path.join(root, policy.batchDir(batch), 'daily-review.json')), false);
+});
+test('Daily requires explicit approval and cannot restore its grant', async t => {
+  const root = dailyRepo(t), h = await harness(root, { confirm: false }); t.after(h.stop);
+  await beginDaily(root, h);
+  assert.ok(h.guard('write', { path: 'src/a.js' }).block);
+  await h.stop();
+  const restored = await harness(root, { entries: h.entries }); t.after(restored.stop);
+  assert.match(restored.guard('write', { path: 'src/a.js' }).reason, /authorization expired/);
 });

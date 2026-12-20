@@ -29,7 +29,7 @@ export async function runChild(
     "--no-skills", "--no-prompt-templates", "--tools", tools.join(","),
     "--model", profile.model, "--thinking", profile.thinking,
     "--append-system-prompt", path.join(id.root, warmup), "--",
-    `Powerpuff identity: ${JSON.stringify({ role: id.role, phase: id.phase, batch: id.batch, taskId: id.taskId })}\nTask: ${task}\nRead the active batch plan/scopes and obey your role. Finish with powerpuff_finish (Motoko reviewer: powerpuff_decide).`,
+    `Powerpuff identity: ${JSON.stringify({ role: id.role, phase: id.phase, batch: id.batch, taskId: id.taskId })}\nTask: ${task}\n${id.daily ? "Read the approved Daily task and original brief, then finish with powerpuff_finish." : "Read the active batch plan/scopes and obey your role. Finish with powerpuff_finish (Motoko reviewer: powerpuff_decide)."}`,
   ];
   const call = invocation(args);
   // All workers below a delegated Misato share her process group, so a root
