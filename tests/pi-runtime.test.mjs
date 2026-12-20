@@ -67,7 +67,7 @@ async function harness(root, options = {}) {
 }
 test('commander execution requires review, rejects mutations and consumes approval', async t => {
   const root = setup(t), h = await harness(root); t.after(h.stop);
-  await h.command('ppg-run', 'fixture');
+  await h.command('ppg-advisor', 'fixture');
   await assert.rejects(h.tool('powerpuff_dispatch', { role: 'misato', phase: 'execute', task: 'run' }), /review/);
   await h.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
   const batch = h.launches[0].batch;
@@ -83,7 +83,7 @@ test('commander execution requires review, rejects mutations and consumes approv
 });
 test('commander inspect runs an isolated goldfish; its verdict is advisory, its absence fails closed', async t => {
   const root = setup(t), h = await harness(root, { verdict: 'revise' }); t.after(h.stop);
-  await h.command('ppg-run', 'fixture');
+  await h.command('ppg-advisor', 'fixture');
   await h.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
   const batch = h.launches[0].batch;
   const inspect = await h.tool('powerpuff_inspect_plan');
@@ -97,7 +97,7 @@ test('commander inspect runs an isolated goldfish; its verdict is advisory, its 
   assert.deepEqual([record.verdict, record.goldfish.verdict], ['approve', 'revise']);
   await h.command('ppg-stop');
   const broken = await harness(root, { runner: async id => { if (id.role === 'motoko') throw new Error('reviewer unavailable'); assemble(root, id.batch); return { receipt: receipt('ready'), cost: 0 }; } }); t.after(broken.stop);
-  await broken.command('ppg-run', 'fixture');
+  await broken.command('ppg-advisor', 'fixture');
   await broken.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
   await assert.rejects(broken.tool('powerpuff_inspect_plan'), /reviewer unavailable/);
   await assert.rejects(broken.tool('powerpuff_decide', { verdict: 'approve', digest: inspect.details.digest, rationale: 'skip the goldfish' }), /Inspect/);
@@ -161,7 +161,7 @@ test('review rejection and unavailable models never silently grant or fallback',
   await assert.rejects(h.tool('powerpuff_dispatch', { role: 'bubbles', phase: 'execute', taskId: 'one', task: 'run' }), /Forbidden/);
   await h.command('ppg-stop');
   const unavailable = await harness(root, { missingModel: true }); t.after(unavailable.stop);
-  await unavailable.command('ppg-run', 'fixture');
+  await unavailable.command('ppg-advisor', 'fixture');
   assert.ok(unavailable.notes.some(n => n.includes('model not found')));
   assert.equal(unavailable.launches.length, 0);
 });
@@ -203,7 +203,7 @@ test('Lily planning, rejected approval, approved execution and frozen task', asy
 });
 test('single owner lock and reload restore only planning, not grants', async t => {
   const root = setup(t), h = await harness(root); t.after(h.stop);
-  await h.command('ppg-run', 'fixture');
+  await h.command('ppg-advisor', 'fixture');
   const other = await harness(root); await other.command('ppg-lily', 'competing');
   assert.ok(other.notes.some(n => n.includes('EEXIST')));
   h.stop();

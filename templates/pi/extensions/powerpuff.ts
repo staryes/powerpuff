@@ -71,7 +71,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
 
   function active(): Identity {
     if (fatal) throw new Error(fatal);
-    if (!identity) throw new Error("User must activate /ppg-run, /ppg-misato or /ppg-lily first");
+    if (!identity) throw new Error("User must activate /ppg-advisor, /ppg-misato or /ppg-lily first");
     if (finished) throw new Error("Role finished; start a new user-selected task");
     return identity;
   }
@@ -127,7 +127,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     const root = fs.realpathSync(ctx.cwd);
     settings = loadSettings(root);
     const model = validateProfile(ctx, role);
-    if (!restore && !args.trim()) throw new Error(`Usage: /${role === "motoko" ? "ppg-run" : `ppg-${role}`} <task>`);
+    if (!restore && !args.trim()) throw new Error(`Usage: /${role === "motoko" ? "ppg-advisor" : `ppg-${role}`} <task>`);
     acquireLock(root);
     resetRun();
     const batch = role === "lily" ? undefined : restore ? safeId(args) : `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -358,7 +358,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     description,
     handler: async (args, ctx) => { try { await handler(args, ctx); } catch (error: any) { ctx.ui.notify(error.message, "error"); } },
   });
-  command("ppg-run", "Start with Motoko commander (GPT); delegate planning and execution to Misato", (args, ctx) => start("motoko", args, ctx));
+  command("ppg-advisor", "Talk with Motoko as advisor (GPT): settle direction, then delegate planning and execution to Misato", (args, ctx) => start("motoko", args, ctx));
   command("ppg-misato", "Direct Misato entry; Motoko still reviews the assembled plan", (args, ctx) => start("misato", args, ctx));
   command("ppg-lily", "User-selected lightweight planning; no delegation", (args, ctx) => start("lily", args, ctx));
   command("lily-execute", "User approves Lily's exact task boundary; no Motoko review needed", async (_args, ctx) => {
@@ -385,6 +385,6 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     ctx.ui.notify("Powerpuff stopped; approvals revoked. Normal Pi tools restored.", "info");
   });
   for (const name of ["motoko-takeover", "motoko-execute"]) command(name, "Legacy solo rescue reserved; not enabled in Pi v2", async () => {
-    throw new Error("Solo rescue is reserved, not enabled. Preserve Lily evidence, /ppg-stop, then /ppg-run to escalate through the reviewed pipeline.");
+    throw new Error("Solo rescue is reserved, not enabled. Preserve Lily evidence, /ppg-stop, then /ppg-advisor to escalate through the reviewed pipeline.");
   });
 }
