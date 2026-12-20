@@ -5,11 +5,12 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
-  ROLES, artifact, assertSnapshot, batchDir, canDispatch, guard, hash, koto,
-  loadSettings, parseContract, readProject, relativePath, safeId, snapshotPlan, taskDir,
+  ROLES, artifact, assertSnapshot, batchDir, canDispatch, fencedList, guard, hash, koto,
+  lilyTask, loadSettings, mayWrite, parseContract, readProject, relativePath, safeId, snapshotPlan, taskDir,
   type Identity, type Phase, type Receipt, type Role, type Settings, type Snapshot,
 } from "../lib/policy.ts";
 import { runChild, type Decision } from "../lib/child.ts";
+import { reviewTree } from "../lib/worktree.ts";
 
 const enumOf = <T extends string>(values: readonly T[]) => Type.Union(values.map(v => Type.Literal(v)));
 const RO = ["read", "grep", "find", "ls"];
@@ -23,7 +24,11 @@ const WARMUP: Record<Role, string> = {
   lily: "powerpuff/templates/lily/warm-up.md",
   holo: "powerpuff/personas/holo.md",
 };
+function warmup(id: Identity) {
+  return id.daily ? `powerpuff/templates/pi/daily/${id.role === "buttercup" ? "review" : "implement"}.md` : WARMUP[id.role];
+}
 function toolsFor(id: Identity): string[] {
+  if (id.daily && id.role === "buttercup") return [...RO, "bash", "powerpuff_finish"];
   if (id.role === "motoko" && id.depth > 0) return [...RO, "powerpuff_decide"];
   if (id.role === "motoko") return [...FILES, "powerpuff_dispatch", "powerpuff_inspect_plan", "powerpuff_decide"];
   if (id.role === "misato") return [...FILES, "powerpuff_dispatch", ...(id.depth === 0 ? ["powerpuff_submit_plan"] : ["powerpuff_finish"])];
@@ -44,7 +49,8 @@ function validateChild(value: any, root: string): Identity {
   safeId(value.batch);
   if (value.taskId) safeId(value.taskId);
   if (["blossom", "bubbles", "buttercup"].includes(value.role) && !value.taskId) throw new Error("Worker task id required");
-  if (value.phase === "execute" && !value.snapshot) throw new Error("Execution requires a reviewed snapshot");
+  if (value.daily && (value.role !== "buttercup" || value.depth !== 1 || !value.batch || !value.taskId || !value.lily)) throw new Error("Invalid Daily verifier identity");
+  if (value.phase === "execute" && !value.snapshot && !value.daily) throw new Error("Execution requires a reviewed snapshot");
   return value;
 }
 
@@ -60,6 +66,10 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   let previousTools: string[] | undefined;
   let lock: { root: string; token: string } | undefined;
   let busy = false, finished = false, calls = 0, spent = 0;
+  let dailyBase: string | undefined;
+  let dailyBrief: string | undefined;
+  let dailyReady = false;
+  const dailyChecks = new Set<string>();
   let headless = false; // --ppg-misato: no user is present for this entry.
   let pending: Snapshot | undefined;
   let goldfish: Decision | undefined;
@@ -109,7 +119,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   }
   function resetRun() {
     pending = undefined; approved = undefined; calls = 0; spent = 0; finished = false;
-    completed.clear(); implementation.clear(); cycles.clear();
+    completed.clear(); implementation.clear(); cycles.clear(); dailyBase = undefined; dailyBrief = undefined; dailyReady = false; dailyChecks.clear();
   }
   function validateProfile(ctx: any, role: Role) {
     const reference = settings.roles[role].model;
@@ -119,7 +129,8 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`No configured authentication: ${reference}`);
     return model;
   }
-  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false, unattended = false) {
+  function dailyStatusFile() { return pi.getFlag("ppg-status") === ".agent/status" ? ".agent/status" : undefined; }
+  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false, unattended = false, daily = false) {
     if (child) throw new Error("Children cannot activate entry roles");
     if (!ctx.isIdle()) throw new Error("Stop the current turn before changing owner");
     idle();
@@ -128,22 +139,44 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     settings = loadSettings(root);
     const model = validateProfile(ctx, role);
     if (!restore && !args.trim()) throw new Error(`Usage: /${role === "motoko" ? "ppg-run" : `ppg-${role}`} <task>`);
+    const batch = role === "lily" && !daily ? undefined : restore ? safeId(args) : `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     acquireLock(root);
     resetRun();
-    const batch = role === "lily" ? undefined : restore ? safeId(args) : `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-    identity = { root, role, phase: "plan", depth: 0, batch };
+    try {
+      if (daily) {
+        validateProfile(ctx, "buttercup");
+        const tree = reviewTree(root, batchDir(batch!), dailyStatusFile());
+        if (tree.changed.length) throw new Error("Daily requires a clean Git worktree; use a fresh worktree");
+        dailyBase = tree.base;
+      }
+      identity = { root, role, phase: "plan", depth: 0, batch, ...(daily ? { daily } : {}) };
+    } catch (error) {
+      releaseLock();
+      throw error;
+    }
     headless = unattended;
     previousTools ??= pi.getActiveTools();
     activateTools();
-    if (!await pi.setModel(model)) throw new Error(`Could not activate ${settings.roles[role].model}`);
+    if (!await pi.setModel(model)) {
+      if (daily) { releaseLock(); identity = undefined; if (previousTools) pi.setActiveTools(previousTools); previousTools = undefined; }
+      throw new Error(`Could not activate ${settings.roles[role].model}`);
+    }
     pi.setThinkingLevel(settings.roles[role].thinking);
     if (!restore) {
-      pi.appendEntry("powerpuff-owner", { role, batch });
+      pi.appendEntry("powerpuff-owner", daily ? { daily: true, batch } : { role, batch });
       if (batch) {
         writeRecord(root, `${batchDir(batch)}/brief.md`, `# User brief\n\n${args.trim()}\n\n${headless ? "Headless run: nobody can answer questions. A missing decision is a requirement finding, not a guess." : "Clarify decisions and boundaries before planning."}\n`);
       } else {
         writeRecord(root, "kotodute/lily/state.md", "# Lily State\n\n## Status\nPLANNING\n");
       }
+    }
+    if (daily && !restore) {
+      dailyBrief = hash(readProject(root, `${batchDir(batch!)}/brief.md`));
+      pi.sendUserMessage(`Powerpuff Daily: plan this small change: ${args.trim()}
+Write ${lilyTask(identity)} using the required headings, then finish planning. The user must approve it with /ppg-daily-execute.`);
+      ctx.ui.notify(`Daily planning: ${batchDir(batch!)}`, "info");
+      status("working", "Daily planning");
+      return;
     }
     const kickoff = `Powerpuff ${role} entry selected by the user. Task: ${args.trim()}\n${batch ? `Batch: ${batchDir(batch)}` : "Lightweight contract: kotodute/lily/task.md"}\nRead your role instructions and follow the runtime gates. No product edits during planning.${headless ? "\nThis run is headless: no user is present and nobody can answer a question. If a decision only the user can make is missing, do not guess; end with powerpuff_finish(status=\"blocked\") and a requirement finding. Otherwise submit the plan with powerpuff_submit_plan, execute, and end with powerpuff_finish(status=\"completed\") once every task is approved." : ""}`;
     // The headless prompt becomes this message itself; print mode would exit before a queued one runs.
@@ -163,7 +196,10 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     }
     const entries = ctx.sessionManager.getBranch();
     const saved: any = [...entries].reverse().find((e: any) => e.type === "custom" && e.customType === "powerpuff-owner");
-    if (saved?.data?.role) {
+    if (saved?.data?.daily) {
+      fatal = "Daily authorization expired on reload; /ppg-stop, then start a new run in a clean worktree";
+      ctx.ui.notify(fatal, "error");
+    } else if (saved?.data?.role) {
       try { await start(saved.data.role, saved.data.batch || "", ctx, true); }
       catch (error: any) { fatal = `Cannot restore Powerpuff safely: ${error.message}`; ctx.ui.notify(fatal, "error"); }
     }
@@ -174,7 +210,13 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event) => {
     if (!identity) return;
-    return { systemPrompt: `${event.systemPrompt}\n\n${readProject(identity.root, WARMUP[identity.role])}\n\nRuntime authority: ${JSON.stringify({ role: identity.role, phase: identity.phase, depth: identity.depth, batch: identity.batch, taskId: identity.taskId })}. Tool receipts, not handoff prose, grant runtime transitions.` };
+    return { systemPrompt: `${event.systemPrompt}\n\n${readProject(identity.root, warmup(identity))}\n\nRuntime authority: ${JSON.stringify({ role: identity.role, phase: identity.phase, depth: identity.depth, batch: identity.batch, taskId: identity.taskId })}. Tool receipts, not handoff prose, grant runtime transitions.` };
+  });
+  pi.on("tool_result", (event) => {
+    if (identity?.daily && identity.role === "buttercup" && event.toolName === "bash" && event.isError === false) {
+      const command = event.input?.command;
+      if (identity.lily?.contract.reviewerCommands.includes(command)) dailyChecks.add(command);
+    }
   });
   pi.on("tool_call", (event) => {
     if (fatal) return { block: true, reason: fatal };
@@ -204,7 +246,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     try {
-      const result = await runChild(id, settings, task, toolsFor(id), WARMUP[id.role], controller.signal, text => onUpdate?.(output(text)));
+      const result = await runChild(id, settings, task, toolsFor(id), warmup(id), controller.signal, text => onUpdate?.(output(text)));
       spent += result.cost;
       if (id.snapshot) assertSnapshot(id.root, id.snapshot);
       return result;
@@ -320,9 +362,9 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     name: "powerpuff_finish", label: "Finish Role",
     description: "End this role with a structured status and cited evidence. Generates the internal Koto handoff; does not grant new permissions. Lily's completed means self-checked, not independent review.",
     parameters: Type.Object({ status: enumOf(["ready", "completed", "approved", "changes-requested", "blocked"]), summary: Type.String({ minLength: 1 }), evidence: Type.Array(Type.String()), findings: Type.Array(Type.Object({ type: enumOf(["implementation", "contract", "requirement", "architecture-security", "human-only"]), description: Type.String({ minLength: 1 }) })), next: Type.String({ minLength: 1 }) }),
-    async execute(_call, params) {
+    async execute(_call, params, signal, onUpdate, ctx) {
       const id = active(); idle();
-      const receipt = params as Receipt;
+      let receipt = params as Receipt;
       const valid = id.role === "buttercup" ? ["approved", "changes-requested", "blocked"] : id.phase === "plan" ? ["ready", "blocked"] : ["completed", "blocked"];
       if (!valid.includes(receipt.status)) throw new Error(`Invalid completion status for ${id.role}/${id.phase}`);
       if (id.role === "misato" && id.depth === 0 && receipt.status === "ready") throw new Error("Direct entry: send the plan to review with powerpuff_submit_plan");
@@ -331,6 +373,44 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       if (receipt.status === "changes-requested" && !receipt.findings.length) throw new Error("Changes requested requires typed findings");
       if (id.role === "misato" && id.phase === "execute" && receipt.status === "completed" && id.snapshot?.plan.tasks.some(t => !completed.has(t.id))) throw new Error("All tasks must pass independent review before batch completion");
       if (id.snapshot && id.phase === "execute") assertSnapshot(id.root, id.snapshot);
+      if (id.daily) {
+        if (id.role === "buttercup" && receipt.status === "approved") {
+          const checks = id.lily!.contract.reviewerCommands;
+          if (!checks.length || checks.some(command => !dailyChecks.has(command))) throw new Error("Daily verifier must successfully run every approved acceptance command");
+          receipt = { ...receipt, evidence: [...receipt.evidence, ...checks.map(c => `Verified command: ${c}`)] };
+        }
+        if (id.lily && hash(readProject(id.root, lilyTask(id))) !== id.lily.hash) throw new Error("Approved Daily task changed");
+        if (id.role === "lily" && receipt.status === "completed") {
+          writeRecord(id.root, artifact(id), koto(receipt, id, settings.roles[id.role].model));
+          const dir = batchDir(id.batch!);
+          const inspect = () => reviewTree(id.root, dir, dailyStatusFile(), p => mayWrite(id, p));
+          try {
+            const brief = () => hash(readProject(id.root, `${dir}/brief.md`));
+            if (brief() !== dailyBrief) throw new Error("Original Daily request changed");
+            const before = inspect();
+            if (before.base !== dailyBase || !before.changed.length) throw new Error("No scoped changes or the Git base moved");
+            const reviewer: Identity = { ...id, role: "buttercup", taskId: "daily", depth: 1 };
+            const result = await launch(reviewer, `Independently review ${lilyTask(id)} and ${dir}/brief.md. Git base: ${before.base}. Changed files: ${JSON.stringify(before.changed)}. Run the exact acceptance checks confirmed in the task.`, ctx, signal, onUpdate);
+            if (brief() !== dailyBrief || hash(readProject(id.root, lilyTask(id))) !== id.lily!.hash || inspect().digest !== before.digest) throw new Error("Task or product diff changed during independent review");
+            const verdict = result.receipt;
+            if (verdict?.status !== "approved" || verdict.findings.length || !verdict.evidence.length) throw new Error(`Independent verification did not approve: ${verdict?.summary || "missing receipt"}`);
+            writeRecord(id.root, `${dir}/daily-review.json`, JSON.stringify({ ...before, scope: id.lily!.hash, brief: dailyBrief, reviewer: settings.roles.buttercup, receipt: verdict }, null, 2) + "\n");
+            finished = true;
+            status("done", "Independent verification passed; ready for human review");
+            return { ...output("Independent verification passed. Ready for human review; nothing committed.", { receipt: verdict }), terminate: true };
+          } catch (error: any) {
+            finished = true;
+            status("blocked", error.message);
+            writeRecord(id.root, `${dir}/daily-blocked.json`, JSON.stringify({ reason: error.message }) + "\n");
+            return { ...output(`Daily blocked: ${error.message}`), terminate: true };
+          }
+        }
+        writeRecord(id.root, artifact(id), koto(receipt, id, settings.roles[id.role].model));
+        finished = true;
+        if (id.depth === 0) dailyReady = receipt.status === "ready";
+        if (id.depth === 0) status(receipt.status === "ready" ? "working" : "blocked", receipt.status === "ready" ? "Awaiting scope confirmation" : receipt.summary);
+        return { ...output(`Daily: ${receipt.status}`, { receipt }), terminate: true };
+      }
       writeRecord(id.root, artifact(id), koto(receipt, id, settings.roles[id.role].model));
       if (id.role === "lily") writeRecord(id.root, "kotodute/lily/state.md", `# Lily State\n\n## Status\n${receipt.status === "blocked" ? "ESCALATION_REQUIRED" : receipt.status === "ready" ? "AWAITING_USER_EXECUTION" : "COMPLETED"}\n`);
       finished = true;
@@ -361,10 +441,29 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   command("ppg-run", "Start with Motoko commander (GPT); delegate planning and execution to Misato", (args, ctx) => start("motoko", args, ctx));
   command("ppg-misato", "Direct Misato entry; Motoko still reviews the assembled plan", (args, ctx) => start("misato", args, ctx));
   command("ppg-lily", "User-selected lightweight planning; no delegation", (args, ctx) => start("lily", args, ctx));
+  command("ppg-daily", "Start one bounded change with an independent verifier", (args, ctx) => start("lily", args, ctx, false, false, true));
+  command("ppg-daily-execute", "Approve the exact Daily scope and tests", async (_args, ctx) => {
+    if (!ctx.isIdle() || !ctx.hasUI) throw new Error("Daily execution requires idle interactive approval");
+    idle();
+    if (!identity?.daily || identity.phase !== "plan" || !dailyReady) throw new Error("Wait for /ppg-daily to finish planning");
+    const id = identity;
+    const location = lilyTask(id);
+    const text = readProject(id.root, location);
+    const contract = parseContract(text, true);
+    contract.reviewerCommands = fencedList(text, "Reviewer Commands");
+    if (!contract.reviewerCommands.length || contract.reviewerCommands.some(c => !contract.commands.includes(c) || /^git\s/.test(c))) throw new Error("Reviewer Commands must list actual acceptance checks from Allowed Commands");
+    if (!await ctx.ui.confirm("Approve the exact Daily scope?", text)) return;
+    const tree = reviewTree(id.root, batchDir(id.batch!), dailyStatusFile());
+    if (tree.base !== dailyBase || tree.changed.length || identity !== id || hash(readProject(id.root, `${batchDir(id.batch!)}/brief.md`)) !== dailyBrief || hash(readProject(id.root, location)) !== hash(text)) throw new Error("Task or worktree changed before approval");
+    id.phase = "execute"; id.lily = { contract, hash: hash(text) }; finished = false;
+    activateTools();
+    status("working", "Daily implementation");
+    pi.sendUserMessage("The user approved your exact Daily task. Implement and self-test within its scope. Your finish receipt will trigger a fresh independent review.");
+  });
   command("lily-execute", "User approves Lily's exact task boundary; no Motoko review needed", async (_args, ctx) => {
     if (!ctx.isIdle()) throw new Error("Wait for Lily to stop planning");
     idle();
-    if (!identity || identity.role !== "lily" || identity.phase !== "plan") throw new Error("Start /ppg-lily first");
+    if (!identity || identity.daily || identity.role !== "lily" || identity.phase !== "plan") throw new Error("Start /ppg-lily first");
     if (!ctx.hasUI) throw new Error("Lily execution requires interactive user confirmation");
     const text = readProject(identity.root, "kotodute/lily/task.md");
     const contract = parseContract(text, true);

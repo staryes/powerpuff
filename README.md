@@ -83,6 +83,17 @@ prompt 本身就是任務（`pi -p "/ppg-misato …"` 不行：print mode 在指
 
 要平行跑多個批次，就各開一個 git worktree 並在裡面 `ppg attach`（clone 要複製，不能 symlink）。Emacs 的 `yuri-agent-spawn` 用 `ppg-misato` profile 就是這樣做的。
 
+### 日常入口：一人做、另一人驗
+
+```text
+/ppg-daily 修正一個具體、可局部驗證的問題
+/ppg-daily-execute
+```
+
+從乾淨 Git worktree 啟動。沿用莉莉與毛毛的既有模型設定：莉莉寫短 scope，列明檔案、驗收標準和確切命令；你看完按同意才開始實作。毛毛在獨立程序驗收，只能讀產品檔、跑你同意的驗收命令，不能用編輯工具改產品或測試。範圍不明、跨專案、改權限或資料遷移，改走正式流程；缺測試或驗收時 diff 變動，不會標完成。
+
+`kotodute/plans/<batch>/daily-review.json` 記錄通過驗收的 Git base、工作樹摘要、變更檔案、scope 摘要與驗收結果。改動留在工作樹給你看；不 commit、不勾 checklist、不合併。重開不會恢復權限。這個入口先限互動式 Pi，既有 Yurimacs 背景 profile 不變。命令限制不是 OS 沙盒，請只核准可信任的測試。
+
 ### 莉莉輕量入口
 
 ```text

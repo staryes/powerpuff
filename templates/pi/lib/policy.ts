@@ -17,7 +17,7 @@ export interface Contract { allowed: string[]; denied: string[]; commands: strin
 export interface Snapshot { batch: string; plan: Plan; contracts: Record<string, Contract>; hashes: Record<string, string>; digest: string }
 export interface Identity {
   root: string; role: Role; phase: Phase; depth: number; batch?: string; taskId?: string;
-  snapshot?: Snapshot; lily?: { contract: Contract; hash: string };
+  snapshot?: Snapshot; daily?: boolean; lily?: { contract: Contract; hash: string };
 }
 export type FindingType = "implementation" | "contract" | "requirement" | "architecture-security" | "human-only";
 export interface Receipt {
@@ -170,17 +170,20 @@ export function sharedRecord(rel: string): boolean {
   const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   return ["kotodute/issues.md", "kotodute/handoff.md", "kotodute/human-todo.md", "kotodute/run-log.md", `kotodute/journals/${month}.md`].includes(rel);
 }
+export const lilyTask = (id: Identity) => id.daily ? `${batchDir(id.batch!)}/task.md` : "kotodute/lily/task.md";
 export function artifact(id: Identity): string {
-  if (id.role === "lily") return "kotodute/lily/handoff.koto";
+  if (id.role === "lily") return id.daily ? `${batchDir(id.batch!)}/lily-handoff.koto` : "kotodute/lily/handoff.koto";
   if (!id.batch) throw new Error("Batch required");
   return id.taskId ? `${taskDir(id.batch, id.taskId)}/${id.role}-handoff.koto` : `${batchDir(id.batch)}/${id.role}-handoff.koto`;
 }
 export function mayWrite(id: Identity, rel: string): boolean {
   if (protectedPath(rel)) return false;
+  if (id.daily && id.role === "buttercup") return false;
+  if (id.daily && id.role === "lily" && id.phase === "plan") return rel === lilyTask(id);
   if (rel === artifact(id)) return true;
-  if (id.depth === 0 && sharedRecord(rel)) return true;
+  if (!id.daily && id.depth === 0 && sharedRecord(rel)) return true;
   if (id.role === "lily") {
-    if (rel === "kotodute/lily/state.md") return true;
+    if (!id.daily && rel === "kotodute/lily/state.md") return true;
     if (id.phase === "plan") return rel === "kotodute/lily/task.md";
     if (rel.startsWith("kotodute/") || !id.lily) return false;
     return contractWrite(id.lily.contract, rel);
@@ -201,14 +204,15 @@ function contractWrite(contract: Contract, rel: string, reviewer = false): boole
 }
 export function guard(id: Identity, tool: string, input: Record<string, any>): string | undefined {
   if (id.snapshot && id.phase === "execute") assertSnapshot(id.root, id.snapshot);
-  if (id.lily && hash(readProject(id.root, "kotodute/lily/task.md")) !== id.lily.hash) return "Lily's approved task changed; user must approve again";
+  if (id.lily && hash(readProject(id.root, lilyTask(id))) !== id.lily.hash) return "Lily's approved task changed; user must approve again";
   if (tool === "bash") {
     if (id.phase !== "execute" || !["bubbles", "buttercup", "lily"].includes(id.role)) return "This role has no bash authority";
     const command = String(input.command || "");
     const denied = commandDenied(command);
     if (denied) return denied;
-    const contract = id.role === "lily" ? id.lily?.contract : id.snapshot?.contracts[id.taskId || ""];
+    const contract = id.lily ? id.lily.contract : id.snapshot?.contracts[id.taskId || ""];
     const commands = id.role === "buttercup" ? contract?.reviewerCommands : contract?.commands;
+    if (id.daily && id.role === "buttercup" && ["git diff HEAD", "git status"].includes(command)) return;
     if (!commands?.includes(command)) return "Command is not in the immutable exact-command allowlist";
     return;
   }
@@ -222,7 +226,7 @@ export function guard(id: Identity, tool: string, input: Record<string, any>): s
   return `Tool unavailable in this role: ${tool}`;
 }
 export function canDispatch(id: Identity, role: Role, phase: Phase): boolean {
-  if (id.depth >= 2 || id.role === "lily") return false;
+  if (id.daily || id.depth >= 2 || id.role === "lily") return false;
   if (id.role === "motoko" && id.depth === 0) return role === "misato" && ["plan", "execute"].includes(phase) || role === "holo" && phase === "advice";
   if (id.role === "misato") return id.phase === "plan" ? role === "blossom" && phase === "plan" : ["bubbles", "buttercup"].includes(role) && phase === "execute";
   return false;
