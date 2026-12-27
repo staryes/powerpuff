@@ -190,7 +190,7 @@ cmd_detach() {
   if [ -f "$ex" ]; then text=$(exclude_rest "$ex"); printf '%s\n' "$text" > "$ex"; fi
   note 'detached; AGENTS.md, CLAUDE.md and other project files retained'
 }
-pi_registered() { # Compare real paths: ~/.powerpuff may be a symlink.
+pi_registered() { # Compare real paths: the listed one may be a symlink.
   local line
   while read -r line; do
     case "$line" in /*) [ "$(cd "$line" 2>/dev/null && pwd -P)" != "$PPG_ROOT" ] || return 0 ;; esac
@@ -230,9 +230,9 @@ cmd_doctor() {
 usage() {
   cat <<'U'
 Once per machine:
-  git clone https://github.com/staryes/powerpuff ~/.powerpuff
-  npm install -g ~/.powerpuff      # the ppg command
-  pi install ~/.powerpuff          # /ppg-* commands in Pi
+  git clone https://github.com/staryes/powerpuff ~/.config/powerpuff
+  npm install -g ~/.config/powerpuff      # the ppg command
+  pi install ~/.config/powerpuff          # /ppg-* commands in Pi
 In a project (git repository root):
   ppg init [records|light|full] [--target DIR]
       records  AGENTS.md, handoff and issues (default)
