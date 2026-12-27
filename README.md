@@ -7,9 +7,9 @@
 每台電腦做一次：
 
 ```bash
-git clone https://github.com/staryes/powerpuff ~/.config/powerpuff
-npm install -g ~/.config/powerpuff      # ppg 指令
-pi install ~/.config/powerpuff          # Pi 裡的 /ppg-* 指令
+git clone https://github.com/staryes/powerpuff ~/.local/share/powerpuff
+npm install -g ~/.local/share/powerpuff      # ppg 指令
+pi install ~/.local/share/powerpuff          # Pi 裡的 /ppg-* 指令
 ```
 
 每個新專案，在 git repo 根目錄：
@@ -32,7 +32,7 @@ ppg init full     # 整套角色
 - 專案根目錄若已有 handoff 或 issues 檔，會提醒你併進 `kotodute/`，避免 AI 看錯份。
 - 已經有 `AGENTS.md` 或 `CLAUDE.md` 時不會動它，只提醒你補上交接段落。
 - OpenSpec 是選用的，另外用 `openspec init` 安裝。有 `openspec/` 時，需求以它為準。
-- 更新框架：`git -C ~/.config/powerpuff pull`，所有專案一起生效；執行中的 Pi 要 `/reload`。
+- 更新框架：`git -C ~/.local/share/powerpuff pull`，所有專案一起生效；執行中的 Pi 要 `/reload`。
 
 ## 模型
 
@@ -51,7 +51,7 @@ ppg models --project --unset worker                               # 取消
 ```
 
 - 優先順序：專案的角色 → 專案的級別 → 電腦的角色 → 電腦的級別 → Pi 目前的模型。
-- 電腦設定在 `~/.config/powerpuff/models.json`（和框架放一起，git 會忽略它），專案設定在 `.pi/powerpuff.json`（次數、時間、費用上限也在這裡）。
+- 電腦設定在 `~/.config/powerpuff/models.json`（和框架分開，重裝框架不會動到它），專案設定在 `.pi/powerpuff.json`（次數、時間、費用上限也在這裡）。
 - 啟動角色時會列出每個角色實際用的模型。泡泡和毛毛相同時會提醒，因為同一個模型容易漏掉同樣的盲點。
 - 指定的模型不存在或沒登入會直接報錯，不會偷偷換成別的。
 

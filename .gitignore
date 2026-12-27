@@ -1,4 +1,2 @@
 /.agent-shell/
 .DS_Store
-# Machine-wide model bindings live beside the checkout.
-/models.json

@@ -230,9 +230,9 @@ cmd_doctor() {
 usage() {
   cat <<'U'
 Once per machine:
-  git clone https://github.com/staryes/powerpuff ~/.config/powerpuff
-  npm install -g ~/.config/powerpuff      # the ppg command
-  pi install ~/.config/powerpuff          # /ppg-* commands in Pi
+  git clone https://github.com/staryes/powerpuff ~/.local/share/powerpuff
+  npm install -g ~/.local/share/powerpuff      # the ppg command
+  pi install ~/.local/share/powerpuff          # /ppg-* commands in Pi
 In a project (git repository root):
   ppg init [records|light|full] [--target DIR]
       records  AGENTS.md, handoff and issues (default)

@@ -5,7 +5,6 @@ import datetime as dt
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import tempfile
 
@@ -26,10 +25,10 @@ class Project:
         self.root, self.home = base / "project", base / "home"
         self.root.mkdir()
         (self.home / "bin").mkdir(parents=True)
-        # A copy: models.json is written next to the framework and must not land in this repository.
-        shutil.copytree(ROOT, self.home / ".config/powerpuff", ignore=shutil.ignore_patterns(".git", "models.json"))
-        (self.home / "bin/ppg").symlink_to("../.config/powerpuff/ppg")
-        self.pi(self.home / ".config/powerpuff")
+        (self.home / ".local/share").mkdir(parents=True)
+        (self.home / ".local/share/powerpuff").symlink_to(ROOT, target_is_directory=True)
+        (self.home / "bin/ppg").symlink_to("../.local/share/powerpuff/ppg")
+        self.pi(self.home / ".local/share/powerpuff")
         self.env = dict(os.environ, HOME=str(self.home), PATH=f"{self.home / 'bin'}:{os.environ['PATH']}")
         self.env.pop("XDG_CONFIG_HOME", None)
         self.run("git", "init", "-q")
