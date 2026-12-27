@@ -73,7 +73,7 @@ init_pi() {
     if [ "$(git hash-object --no-filters "$TARGET/$cfg")" = "$OLD_DEFAULT_CONFIG" ] || ! grep -Eq '"version"[[:space:]]*:[[:space:]]*2([^0-9]|$)' "$TARGET/$cfg"; then archive "$cfg"; fi
   fi
   # A linked worktree has no local settings of its own yet; take the main checkout's.
-  main=$(dirname "$(git -C "$TARGET" rev-parse --path-format=absolute --git-common-dir)")
+  main=$(main_checkout)
   if [ ! -e "$TARGET/$cfg" ] && [ "$main" != "$TARGET" ] && [ -f "$main/$cfg" ]; then
     check_parent_links "$cfg"
     mkdir -p "$TARGET/.pi"
@@ -97,17 +97,19 @@ init_guide() {
   done
   for f in AGENTS.md CLAUDE.md; do create "templates/records/$f" "$f"; done
 }
+main_checkout() { dirname "$(git -C "$TARGET" rev-parse --path-format=absolute --git-common-dir)"; }
 exclude_file() { git -C "$TARGET" rev-parse --path-format=absolute --git-path info/exclude; }
 exclude_rest() { if [ -f "$1" ]; then sed '/# >>> ppg/,/# <<< ppg/d' "$1"; fi; }
 finalize_git() { # Records are committed. Settings, the lock and an old in-project clone stay on this machine.
-  local ex text
+  local ex text main
+  main=$(main_checkout) # info/exclude is shared by every worktree, so an old clone in either place counts.
   ex=$(exclude_file)
   mkdir -p "$(dirname "$ex")"
   text=$(
     exclude_rest "$ex"
     if [ "$LEVEL" != records ]; then
       printf '%s\n' '# >>> ppg (managed)' '/.pi/powerpuff.json' '/.pi/powerpuff-owner.lock/'
-      [ ! -e "$TARGET/powerpuff/ppg" ] || echo '/powerpuff/'
+      if [ -e "$TARGET/powerpuff/ppg" ] || [ -e "$main/powerpuff/ppg" ]; then echo '/powerpuff/'; fi
       echo '# <<< ppg'
     fi
   )

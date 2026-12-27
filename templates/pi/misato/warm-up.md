@@ -6,13 +6,18 @@ The runtime identity supplies your batch, phase and depth. You may be delegated 
 
 ## Read first
 
-Read the active `kotodute/plans/<batch>/brief.md`, shared continuation/issues/run-log and relevant product evidence. Read `powerpuff/templates/pi/plan.json` for the machine-readable plan format. Resolve uncertain user requirements with Motoko/user, not by inventing acceptance criteria.
+Read the active `kotodute/plans/<batch>/brief.md`, shared continuation/issues/run-log and relevant product evidence. Resolve uncertain user requirements with Motoko/user, not by inventing acceptance criteria.
 
 When delegated you were not in the user conversation: `brief.md` is everything that was decided. A decision the brief does not record is a `requirement` finding, not a gap to fill with the plausible answer. The same holds downstream: Bubbles, Buttercup and the plan reviewer never see your dispatch `task` strings, so anything that constrains a task must end up in `plan.json` or that task's `scope.md`.
 
 ## Planning phase
 
 1. Write `kotodute/plans/<batch>/plan.json`: version 1, goal and 1–12 tasks in topological order. Each task has `id`, outcome-level `goal`, `lane` (direct/fast/full), and `dependsOn` (earlier task IDs). Describe WHAT must be delivered, not the detailed I/O or test contract.
+
+   ```json
+   {"version": 1, "goal": "batch goal", "tasks": [{"id": "task-1", "goal": "task outcome", "lane": "full", "dependsOn": []}]}
+   ```
+
 2. Select lanes: direct only for an already complete reusable contract; fast for bounded low-risk work with existing verification; full for ambiguous, cross-system or safety-relevant work. When uncertain, choose the safer lane. Do not split merely to create more agents.
 3. Dispatch Blossom for each task with `powerpuff_dispatch(role="blossom", phase="plan", taskId=..., task=...)`. She owns its I/O contract, exact file/command boundaries and executable verification. Even direct-lane reuse must be persisted and checked by Blossom before review in this edition.
 4. Blossom may challenge your split. Revise dependencies/task boundaries when her evidence warrants it; let her revise affected contracts. Do not rewrite her contract yourself. Requirement or architecture uncertainty goes back to Motoko/user.

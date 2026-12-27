@@ -174,6 +174,11 @@ def test_migrates_v06_projects(p: Project):
     assert p.read(".git/info/exclude").startswith("mine\n") and "/kotodute/" not in p.read(".git/info/exclude")
     assert not (p.root / "kotodute/.git").exists() and len(list((p.root / "kotodute/archive").glob("ppg-upgrade-*/kotodute/.git/HEAD"))) == 1
     assert not any("archive" in f or f.startswith("powerpuff/") for f in p.files())
+    commit(p)
+    tree = p.root.parent / "tree"
+    p.run("git", "worktree", "add", "-q", "--detach", str(tree))
+    p.ppg("init", "--target", str(tree))
+    assert p.files() == set(), "worktrees share info/exclude; init there must keep the main checkout's old clone hidden"
     assert not (p.root / ".pi/extensions/powerpuff.ts").exists() and not (p.root / ".pi/skills/ppg-lily/SKILL.md").exists()
     assert len(list((p.root / "kotodute/archive").glob("ppg-upgrade-*/.pi/**/*.*"))) == 2
     assert p.read("kotodute/lily/task.md") == "my task\n" and p.read("kotodute/issues.md") == "my issues\n"
