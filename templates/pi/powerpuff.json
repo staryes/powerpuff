@@ -1,14 +1,5 @@
 {
   "version": 2,
-  "roles": {
-    "motoko": { "model": "openai-codex/gpt-6-astra", "thinking": "high" },
-    "misato": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
-    "blossom": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
-    "bubbles": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
-    "buttercup": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
-    "lily": { "model": "mistral/mistral-medium-3.5", "thinking": "high" },
-    "holo": { "model": "openai-codex/gpt-6-astra", "thinking": "high" }
-  },
   "limits": {
     "maxChildCalls": 24,
     "maxReviewCycles": 2,

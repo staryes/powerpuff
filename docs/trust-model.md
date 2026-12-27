@@ -4,14 +4,14 @@
 
 1. **Prompt conventions** define responsibilities, escalation and evidence quality. They do not enforce permissions.
 2. **Pi runtime** owns role identity, the fixed dispatch tree, plan-review grants, exact contract snapshots, tool allowlists and owner serialization. Model-filled `requester`, Markdown statuses and review files never grant authority.
-3. **OS/container** is the real execution boundary. A reviewed test/build script can execute arbitrary code as the OS user. String filters, exact command allowlists, path checks and a project-local extension are not a hostile-code sandbox.
+3. **OS/container** is the real execution boundary. A reviewed test/build script can execute arbitrary code as the OS user. String filters, exact command allowlists, path checks and a Pi extension are not a hostile-code sandbox.
 4. **External anchors**: isolate credentials, use read-only mounts/separate users, remote branch protection and human-controlled deploy/push authorization. Do not give agents production credentials.
 
 ## Pi activation and authority
 
-`/ppg-advisor`, `/ppg-misato`, `/ppg-lily` are user entry commands. A role skill alone does not activate the runtime. Entry locks `.pi/powerpuff-owner.lock`, selects its configured model and limits tools; root and child `tool_call` guards enforce the selected identity. The runtime blocks unrelated custom/MCP tools in an active role. Other installed extensions are trusted code and can themselves bypass/modify runtime behavior: review them.
+`/ppg-advisor`, `/ppg-misato`, `/ppg-lily` are user entry commands. Reading a role file does not activate the runtime. Entry locks `.pi/powerpuff-owner.lock`, selects its bound model (or keeps the session model) and limits tools; root and child `tool_call` guards enforce the selected identity. The runtime blocks unrelated custom/MCP tools in an active role. Other installed extensions are trusted code and can themselves bypass/modify runtime behavior: review them.
 
-`pi -p --approve --ppg-misato` is the same direct Misato entry without a user: the prompt is the task, the role guard is in place before the first turn, and a failed entry blocks every tool instead of falling through to an ordinary Pi turn. The only added authority is `powerpuff_finish` on the root (it cannot return `ready`; the plan still goes through `powerpuff_submit_plan`). `--ppg-status <file>` is a write-only mirror for a supervisor and grants nothing. `--approve` trusts the checkout's `.pi` resources for that process, so only use it on a checkout whose `.pi/` you attached yourself.
+`pi -p --approve --ppg-misato` is the same direct Misato entry without a user: the prompt is the task, the role guard is in place before the first turn, and a failed entry blocks every tool instead of falling through to an ordinary Pi turn. The only added authority is `powerpuff_finish` on the root (it cannot return `ready`; the plan still goes through `powerpuff_submit_plan`). `--ppg-status <file>` is a write-only mirror for a supervisor and grants nothing. `--approve` trusts the checkout's `.pi` resources for that process, so only use it on a checkout whose `.pi/` you set up yourself. `.pi/powerpuff.json` can choose models and limits: if a repository you did not write commits one, review it.
 
 Children use `--no-extensions -e <framework-extension>` plus explicit role tools; no recursive extension discovery. Only Misato can dispatch workers, only in the appropriate phase; leaves and Lily cannot dispatch. The reviewer leaf can only read and return a review decision.
 
@@ -29,7 +29,8 @@ Lily has no authority to approve her own scope. The user sees the whole task in 
 
 ## Tool/path policy
 
-- Read/search paths must stay in the project and exclude `.env*`, standard secrets/credential directories and credential/key files. Secret names are not exhaustive: secrets with arbitrary names must be excluded by the environment.
+- The `read` tool may also open the framework's own `templates/`, `personas/` and `docs/`; nothing there is writable through role tools.
+- Other read/search paths must stay in the project and exclude `.env*`, standard secrets/credential directories and credential/key files. Secret names are not exhaustive: secrets with arbitrary names must be excluded by the environment.
 - Symbolic links, including intermediate and dangling links, are rejected for guarded file operations. Existing parents of new files are checked. Concurrent filesystem replacement races still require OS isolation.
 - Built-in recursive grep can expose secrets under a safe-looking directory, so guarded grep accepts only explicit non-secret files; use find/ls to discover paths first. Filenames returned by discovery are not secret-content protection.
 - Product writes require the immutable role whitelist; workflow/enforcement dirs, OpenSpec, CI, dependency manifests and lockfiles are globally protected. Task-local role artifacts are separate from shared records.

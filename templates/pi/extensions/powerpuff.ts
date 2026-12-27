@@ -5,9 +5,9 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
-  ROLES, artifact, assertSnapshot, batchDir, canDispatch, guard, hash, koto,
-  loadSettings, parseContract, readProject, relativePath, safeId, snapshotPlan, taskDir,
-  type Identity, type Phase, type Receipt, type Role, type Settings, type Snapshot,
+  FRAMEWORK, ROLES, artifact, assertSnapshot, batchDir, canDispatch, checkProfile, guard, hash, installedLevel, koto,
+  loadSettings, parseContract, profileFor, readProject, relativePath, safeId, snapshotPlan, taskDir,
+  type Identity, type Phase, type Profile, type Receipt, type Role, type Settings, type Snapshot,
 } from "../lib/policy.ts";
 import { runChild, type Decision } from "../lib/child.ts";
 
@@ -15,14 +15,19 @@ const enumOf = <T extends string>(values: readonly T[]) => Type.Union(values.map
 const RO = ["read", "grep", "find", "ls"];
 const FILES = [...RO, "write", "edit"];
 const WARMUP: Record<Role, string> = {
-  motoko: "powerpuff/templates/pi/motoko/warm-up.md",
-  misato: "powerpuff/templates/pi/misato/warm-up.md",
-  blossom: "powerpuff/templates/base/blossom/warm-up.md",
-  bubbles: "powerpuff/templates/base/bubbles/warm-up.md",
-  buttercup: "powerpuff/templates/base/buttercup/warm-up.md",
-  lily: "powerpuff/templates/lily/warm-up.md",
-  holo: "powerpuff/personas/holo.md",
+  motoko: "templates/pi/motoko/warm-up.md",
+  misato: "templates/pi/misato/warm-up.md",
+  blossom: "templates/base/blossom/warm-up.md",
+  bubbles: "templates/base/bubbles/warm-up.md",
+  buttercup: "templates/base/buttercup/warm-up.md",
+  lily: "templates/lily/warm-up.md",
+  holo: "personas/holo.md",
 };
+// Role files cite each other as powerpuff/...; the framework lives outside the project, so give real paths.
+function instructions(role: Role): string {
+  return fs.readFileSync(path.join(FRAMEWORK, WARMUP[role]), "utf8").replace(/\bpowerpuff\/(?=(templates|personas|docs)\/)/g, () => `${FRAMEWORK}/`)
+    + `\n\nIn any Powerpuff document, \`powerpuff/\` means \`${FRAMEWORK}/\` (read-only).`;
+}
 function toolsFor(id: Identity): string[] {
   if (id.role === "motoko" && id.depth > 0) return [...RO, "powerpuff_decide"];
   if (id.role === "motoko") return [...FILES, "powerpuff_dispatch", "powerpuff_inspect_plan", "powerpuff_decide"];
@@ -44,6 +49,7 @@ function validateChild(value: any, root: string): Identity {
   safeId(value.batch);
   if (value.taskId) safeId(value.taskId);
   if (["blossom", "bubbles", "buttercup"].includes(value.role) && !value.taskId) throw new Error("Worker task id required");
+  if (value.inherit) value.inherit = checkProfile(value.inherit, "inherited session model");
   if (value.phase === "execute" && !value.snapshot) throw new Error("Execution requires a reviewed snapshot");
   return value;
 }
@@ -111,34 +117,53 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     pending = undefined; approved = undefined; calls = 0; spent = 0; finished = false;
     completed.clear(); implementation.clear(); cycles.clear();
   }
-  function validateProfile(ctx: any, role: Role) {
-    const reference = settings.roles[role].model;
+  function sessionProfile(ctx: any): Profile | undefined {
+    return ctx.model ? { model: `${ctx.model.provider}/${ctx.model.id}`, thinking: pi.getThinkingLevel() } : undefined;
+  }
+  // What will actually run, including inherited models: no role's model is a surprise.
+  function roster(role: Role, inherit?: Profile): string {
+    const roles = role === "lily" ? [role] : ROLES.filter(r => r !== "lily" && (role === "motoko" || r !== "holo"));
+    const groups = new Map<string, string[]>();
+    for (const r of roles) {
+      const name = settings.roles[r]?.model || (inherit ? `${inherit.model} (session)` : "none");
+      groups.set(name, [...(groups.get(name) || []), r]);
+    }
+    const shared = role !== "lily" && profileFor(settings, "bubbles", inherit).model === profileFor(settings, "buttercup", inherit).model;
+    return `Models: ${[...groups].map(([name, who]) => `${who.join(", ")} = ${name}`).join("; ")}${shared ? ". Bubbles and Buttercup share a model, so review may miss the same blind spots" : ""}`;
+  }
+  function validateProfile(ctx: any, role: Role, inherit?: Profile) {
+    const reference = profileFor(settings, role, inherit).model;
     const slash = reference.indexOf("/");
     const model = ctx.modelRegistry.find(reference.slice(0, slash), reference.slice(slash + 1));
     if (!model) throw new Error(`Configured model not found: ${reference}; check pi --list-models`);
     if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`No configured authentication: ${reference}`);
     return model;
   }
-  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false, unattended = false) {
+  async function start(role: "motoko" | "misato" | "lily", args: string, ctx: any, restore = false, unattended = false, savedModel?: Profile) {
     if (child) throw new Error("Children cannot activate entry roles");
     if (!ctx.isIdle()) throw new Error("Stop the current turn before changing owner");
     idle();
     if (identity && !restore) throw new Error("Use /ppg-stop before changing owner or starting another batch");
     const root = fs.realpathSync(ctx.cwd);
+    if (!fs.existsSync(path.join(root, ".pi/powerpuff.json"))) throw new Error("Powerpuff is not set up in this project; run ppg init light or ppg init full here first");
+    if (role !== "lily" && installedLevel(root) === "light") throw new Error("This project is at the light level (/ppg-lily only); run ppg init full first");
     settings = loadSettings(root);
-    const model = validateProfile(ctx, role);
+    const inherit = savedModel || sessionProfile(ctx); // Captured before this role's own model replaces it.
+    const model = validateProfile(ctx, role, inherit);
+    const models = roster(role, inherit);
     if (!restore && !args.trim()) throw new Error(`Usage: /${role === "motoko" ? "ppg-advisor" : `ppg-${role}`} <task>`);
     acquireLock(root);
     resetRun();
     const batch = role === "lily" ? undefined : restore ? safeId(args) : `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
-    identity = { root, role, phase: "plan", depth: 0, batch };
+    identity = { root, role, phase: "plan", depth: 0, batch, inherit };
     headless = unattended;
     previousTools ??= pi.getActiveTools();
     activateTools();
-    if (!await pi.setModel(model)) throw new Error(`Could not activate ${settings.roles[role].model}`);
-    pi.setThinkingLevel(settings.roles[role].thinking);
+    const profile = profileFor(settings, role, inherit);
+    if (!await pi.setModel(model)) throw new Error(`Could not activate ${profile.model}`);
+    if (profile.thinking) pi.setThinkingLevel(profile.thinking);
     if (!restore) {
-      pi.appendEntry("powerpuff-owner", { role, batch });
+      pi.appendEntry("powerpuff-owner", { role, batch, inherit });
       if (batch) {
         writeRecord(root, `${batchDir(batch)}/brief.md`, `# User brief\n\n${args.trim()}\n\n${headless ? "Headless run: nobody can answer questions. A missing decision is a requirement finding, not a guess." : "Clarify decisions and boundaries before planning."}\n`);
       } else {
@@ -148,7 +173,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     const kickoff = `Powerpuff ${role} entry selected by the user. Task: ${args.trim()}\n${batch ? `Batch: ${batchDir(batch)}` : "Lightweight contract: kotodute/lily/task.md"}\nRead your role instructions and follow the runtime gates. No product edits during planning.${headless ? "\nThis run is headless: no user is present and nobody can answer a question. If a decision only the user can make is missing, do not guess; end with powerpuff_finish(status=\"blocked\") and a requirement finding. Otherwise submit the plan with powerpuff_submit_plan, execute, and end with powerpuff_finish(status=\"completed\") once every task is approved." : ""}`;
     // The headless prompt becomes this message itself; print mode would exit before a queued one runs.
     if (!restore && !headless) pi.sendUserMessage(kickoff);
-    ctx.ui.notify(`${role}: ${settings.roles[role].model}; ${restore ? "restored in planning mode; approvals expired" : batch || "Lily planning"}`, "info");
+    ctx.ui.notify(`${role}: ${restore ? "restored in planning mode; approvals expired" : batch || "Lily planning"}\n${models}`, "info");
     status("working", `${role} planning`);
     return kickoff;
   }
@@ -161,10 +186,12 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       }
       return;
     }
+    // Installed globally: ordinary sessions must not carry role tools they cannot use.
+    pi.setActiveTools(pi.getActiveTools().filter((name: string) => !name.startsWith("powerpuff_")));
     const entries = ctx.sessionManager.getBranch();
     const saved: any = [...entries].reverse().find((e: any) => e.type === "custom" && e.customType === "powerpuff-owner");
     if (saved?.data?.role) {
-      try { await start(saved.data.role, saved.data.batch || "", ctx, true); }
+      try { await start(saved.data.role, saved.data.batch || "", ctx, true, false, saved.data.inherit); }
       catch (error: any) { fatal = `Cannot restore Powerpuff safely: ${error.message}`; ctx.ui.notify(fatal, "error"); }
     }
   });
@@ -174,7 +201,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   });
   pi.on("before_agent_start", (event) => {
     if (!identity) return;
-    return { systemPrompt: `${event.systemPrompt}\n\n${readProject(identity.root, WARMUP[identity.role])}\n\nRuntime authority: ${JSON.stringify({ role: identity.role, phase: identity.phase, depth: identity.depth, batch: identity.batch, taskId: identity.taskId })}. Tool receipts, not handoff prose, grant runtime transitions.` };
+    return { systemPrompt: `${event.systemPrompt}\n\n${instructions(identity.role)}\n\nRuntime authority: ${JSON.stringify({ role: identity.role, phase: identity.phase, depth: identity.depth, batch: identity.batch, taskId: identity.taskId })}. Tool receipts, not handoff prose, grant runtime transitions.` };
   });
   pi.on("tool_call", (event) => {
     if (fatal) return { block: true, reason: fatal };
@@ -194,7 +221,8 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   async function launch(id: Identity, task: string, ctx: any, signal?: AbortSignal, onUpdate?: (result: any) => void) {
     idle();
     if (calls >= settings.limits.maxChildCalls || spent >= settings.limits.maxCostUsd) throw new Error("Dispatch budget exhausted; ask the user before a new run");
-    validateProfile(ctx, id.role);
+    id = { ...id, inherit: identity?.inherit };
+    validateProfile(ctx, id.role, id.inherit);
     if (id.snapshot) assertSnapshot(id.root, id.snapshot);
     if (JSON.stringify(id).length > 48000) throw new Error("Batch snapshot too large; split the batch");
     calls++; busy = true;
@@ -204,7 +232,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     try {
-      const result = await runChild(id, settings, task, toolsFor(id), WARMUP[id.role], controller.signal, text => onUpdate?.(output(text)));
+      const result = await runChild(id, settings, task, toolsFor(id), controller.signal, text => onUpdate?.(output(text)));
       spent += result.cost;
       if (id.snapshot) assertSnapshot(id.root, id.snapshot);
       return result;
@@ -296,13 +324,13 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       const decision: Decision = { verdict: params.verdict, rationale: params.rationale, digest: review.digest };
       if (id.depth === 0) { approved = params.verdict === "approve" ? review : undefined; pending = undefined; }
       else finished = true;
-      writeRecord(id.root, `${batchDir(review.batch)}/review.json`, JSON.stringify({ ...decision, reviewer: "motoko", model: settings.roles.motoko.model, ...(id.depth === 0 ? { goldfish } : {}) }, null, 2) + "\n");
+      writeRecord(id.root, `${batchDir(review.batch)}/review.json`, JSON.stringify({ ...decision, reviewer: "motoko", model: profileFor(settings, "motoko", id.inherit).model, ...(id.depth === 0 ? { goldfish } : {}) }, null, 2) + "\n");
       return { ...output(`Plan ${params.verdict}: ${params.rationale}`, { decision }), ...(id.depth > 0 ? { terminate: true } : {}) };
     },
   });
   pi.registerTool({
     name: "powerpuff_submit_plan", label: "Submit Plan to Motoko",
-    description: "Direct Misato entry: send the assembled plan and contracts to an isolated GPT Motoko reviewer before executing. Misato cannot self-approve.",
+    description: "Direct Misato entry: send the assembled plan and contracts to an isolated Motoko reviewer before executing. Misato cannot self-approve.",
     parameters: Type.Object({}),
     async execute(_call, _params, signal, onUpdate, ctx) {
       const id = active(); idle();
@@ -331,7 +359,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
       if (receipt.status === "changes-requested" && !receipt.findings.length) throw new Error("Changes requested requires typed findings");
       if (id.role === "misato" && id.phase === "execute" && receipt.status === "completed" && id.snapshot?.plan.tasks.some(t => !completed.has(t.id))) throw new Error("All tasks must pass independent review before batch completion");
       if (id.snapshot && id.phase === "execute") assertSnapshot(id.root, id.snapshot);
-      writeRecord(id.root, artifact(id), koto(receipt, id, settings.roles[id.role].model));
+      writeRecord(id.root, artifact(id), koto(receipt, id, profileFor(settings, id.role, id.inherit).model));
       if (id.role === "lily") writeRecord(id.root, "kotodute/lily/state.md", `# Lily State\n\n## Status\n${receipt.status === "blocked" ? "ESCALATION_REQUIRED" : receipt.status === "ready" ? "AWAITING_USER_EXECUTION" : "COMPLETED"}\n`);
       finished = true;
       if (id.depth === 0) status(receipt.status === "blocked" ? "blocked" : "done", `${receipt.summary} Next: ${receipt.next}`);
@@ -358,7 +386,7 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
     description,
     handler: async (args, ctx) => { try { await handler(args, ctx); } catch (error: any) { ctx.ui.notify(error.message, "error"); } },
   });
-  command("ppg-advisor", "Talk with Motoko as advisor (GPT): settle direction, then delegate planning and execution to Misato", (args, ctx) => start("motoko", args, ctx));
+  command("ppg-advisor", "Talk with Motoko as advisor: settle direction, then delegate planning and execution to Misato", (args, ctx) => start("motoko", args, ctx));
   command("ppg-misato", "Direct Misato entry; Motoko still reviews the assembled plan", (args, ctx) => start("misato", args, ctx));
   command("ppg-lily", "User-selected lightweight planning; no delegation", (args, ctx) => start("lily", args, ctx));
   command("lily-execute", "User approves Lily's exact task boundary; no Motoko review needed", async (_args, ctx) => {
@@ -378,11 +406,18 @@ export default function powerpuffExtension(pi: ExtensionAPI) {
   });
   command("ppg-stop", "End the active owner, revoke approvals and restore normal Pi tools", async (_args, ctx) => {
     if (!ctx.isIdle() || busy) throw new Error("Press Escape and wait for the child tree to stop first");
+    // Give back the model the user had, unless they changed it themselves meanwhile.
+    const mine = identity && settings.roles[identity.role]?.model, before = identity?.inherit;
+    if (before && mine && ctx.model && `${ctx.model.provider}/${ctx.model.id}` === mine) {
+      const slash = before.model.indexOf("/");
+      const model = ctx.modelRegistry.find(before.model.slice(0, slash), before.model.slice(slash + 1));
+      if (model && await pi.setModel(model) && before.thinking) pi.setThinkingLevel(before.thinking);
+    }
     releaseLock(); identity = undefined; fatal = ""; resetRun();
     pi.appendEntry("powerpuff-owner", { role: null });
     if (previousTools) pi.setActiveTools(previousTools);
     previousTools = undefined;
-    ctx.ui.notify("Powerpuff stopped; approvals revoked. Normal Pi tools restored.", "info");
+    ctx.ui.notify("Powerpuff stopped; approvals revoked. Normal Pi tools and model restored.", "info");
   });
   for (const name of ["motoko-takeover", "motoko-execute"]) command(name, "Legacy solo rescue reserved; not enabled in Pi v2", async () => {
     throw new Error("Solo rescue is reserved, not enabled. Preserve Lily evidence, /ppg-stop, then /ppg-advisor to escalate through the reviewed pipeline.");

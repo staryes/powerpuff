@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import type { Identity, Receipt, Settings } from "./policy.ts";
+import { FRAMEWORK, profileFor, type Identity, type Receipt, type Settings } from "./policy.ts";
 
 export interface Decision { verdict: "approve" | "revise"; rationale: string; digest: string }
 export interface ChildResult { receipt?: Receipt; decision?: Decision; cost: number; turns: number; text: string }
@@ -19,16 +19,16 @@ export function stopProcessGroup(pid: number | undefined, signal: NodeJS.Signals
   }
 }
 export async function runChild(
-  id: Identity, settings: Settings, task: string, tools: string[], warmup: string,
+  id: Identity, settings: Settings, task: string, tools: string[],
   signal?: AbortSignal, update?: (text: string) => void,
 ): Promise<ChildResult> {
   if (signal?.aborted) throw new Error("Dispatch aborted before spawn");
-  const profile = settings.roles[id.role];
+  const profile = profileFor(settings, id.role, id.inherit);
   const args = ["--mode", "json", "-p", "--no-session", "--approve", "--no-extensions", "-e",
-    path.join(id.root, "powerpuff/templates/pi/extensions/powerpuff.ts"),
+    path.join(FRAMEWORK, "templates/pi/extensions/powerpuff.ts"),
     "--no-skills", "--no-prompt-templates", "--tools", tools.join(","),
-    "--model", profile.model, "--thinking", profile.thinking,
-    "--append-system-prompt", path.join(id.root, warmup), "--",
+    "--model", profile.model, ...(profile.thinking ? ["--thinking", profile.thinking] : []),
+    "--", // The extension itself injects the role instructions.
     `Powerpuff identity: ${JSON.stringify({ role: id.role, phase: id.phase, batch: id.batch, taskId: id.taskId })}\nTask: ${task}\nRead the active batch plan/scopes and obey your role. Finish with powerpuff_finish (Motoko reviewer: powerpuff_decide).`,
   ];
   const call = invocation(args);
