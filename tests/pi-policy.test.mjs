@@ -24,13 +24,41 @@ export function fixture(t, tasks = [{ id: 'one', goal: 'One', lane: 'full', depe
   return root;
 }
 
-test('models are explicit GPT/Mistral v2 profiles; no silent config fallback', t => {
-  const root = fixture(t); const settings = p.loadSettings(root);
-  assert.equal(settings.roles.motoko.model, 'openai-codex/gpt-6-astra');
-  for (const role of ['misato', 'blossom', 'bubbles', 'buttercup', 'lily']) assert.equal(settings.roles[role].model, 'mistral/mistral-medium-3.5');
-  delete settings.roles.lily;
-  fs.writeFileSync(path.join(root, '.pi/powerpuff.json'), JSON.stringify(settings));
-  assert.throws(() => p.loadSettings(root), /lily/);
+const none = { tiers: {}, roles: {} };
+function configure(root, extra) {
+  const file = path.join(root, '.pi/powerpuff.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(ROOT, 'templates/pi/powerpuff.json'))), ...extra }));
+}
+test('no model is shipped; unbound roles inherit the session model or fail', t => {
+  const root = fixture(t), settings = p.loadSettings(root, none);
+  assert.deepEqual(settings.roles, {});
+  assert.deepEqual(p.profileFor(settings, 'lily', { model: 'a/b', thinking: 'low' }), { model: 'a/b', thinking: 'low' });
+  assert.throws(() => p.profileFor(settings, 'lily'), /No model for lily/);
+});
+test('project bindings override machine bindings, roles override tiers', t => {
+  const root = fixture(t);
+  const machine = { tiers: { strong: { model: 'm/strong' }, worker: { model: 'm/worker' } }, roles: { holo: { model: 'm/holo' } } };
+  configure(root, { tiers: { strong: { model: 'p/strong', thinking: 'high' } }, roles: { buttercup: { model: 'p/check:free' } } });
+  const { roles } = p.loadSettings(root, machine);
+  assert.deepEqual([roles.motoko, roles.buttercup.model, roles.bubbles.model, roles.holo.model], [{ model: 'p/strong', thinking: 'high' }, 'p/check:free', 'm/worker', 'p/strong']);
+  assert.equal(p.loadSettings(fixture(t), machine).roles.holo.model, 'm/holo');
+});
+test('misspelled or malformed bindings are errors, never a silent fallback', t => {
+  const root = fixture(t);
+  for (const extra of [{ tiers: { stronk: { model: 'a/b' } } }, { roles: { lilly: { model: 'a/b' } } }, { roles: { lily: { model: 'nope' } } }, { roles: { lily: { model: 'a/b', thinking: 'huge' } } }]) {
+    configure(root, extra);
+    assert.throws(() => p.loadSettings(root, none), /Unknown name|Invalid model profile/);
+  }
+  const file = path.join(root, 'models.json');
+  assert.deepEqual(p.loadModels(file), none);
+  fs.writeFileSync(file, '{');
+  assert.throws(() => p.loadModels(file), /Invalid JSON/);
+});
+test('framework documents outside the project are readable, nothing else is', t => {
+  const root = fixture(t), id = { root, role: 'motoko', phase: 'plan', depth: 0, batch: 'batch' };
+  assert.equal(p.guard(id, 'read', { path: path.join(p.FRAMEWORK, 'templates/common/grill.md') }), undefined);
+  for (const file of ['templates/../package.json', 'ppg', '.git/config']) assert.throws(() => p.guard(id, 'read', { path: `${p.FRAMEWORK}/${file}` }), /inside the project/);
+  for (const tool of ['write', 'edit', 'ls']) assert.throws(() => p.guard(id, tool, { path: path.join(p.FRAMEWORK, 'templates/common/grill.md') }), /inside the project/);
 });
 test('only the fixed dispatch tree and phase are authorized', t => {
   const root = fixture(t);

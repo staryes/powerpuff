@@ -18,7 +18,7 @@
 6. 在 Claude Code 實測之後才把 status 改成可用。
 
 `powerpuff.pending.json` 是設計紀錄，**不是 Claude Code 原生 settings schema**。
-安裝器只放入該紀錄與 `/ppg` 設定入口，不安裝或聲稱新的 enforcement 已生效。
+`ppg init` 不會安裝這個目錄的任何檔案，也不聲稱新的 enforcement 已生效。
 `templates/enforcement/` 與 `templates/commands/claude/` 保留 v0.5 歷史範例，供人工參考；不要直接當作新版角色權限。
 
 若 Pi 與 Claude Code 共存於同一專案，不可同時操作同一工作區；Claude 版 owner lock 尚待實作。

@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Powerpuff installer — Pi primary; Claude Code configuration scaffold.
-# bash 3.2 compatible. Requires git; doctor also requires Python 3 and Node >=22.18.
+# Powerpuff: installed once per machine; `ppg init` creates only the files a project needs.
+# bash 3.2 compatible. Requires git; models/doctor also require Node >=22.18, doctor Python 3 for Koto.
 set -eu
-PPG_ROOT=$(cd "$(dirname "$0")" && pwd)
-VERSION=0.6.0
-MANIFEST=""
-cleanup() { [ -z "$MANIFEST" ] || rm -f "$MANIFEST"; }
-trap cleanup EXIT
+SELF=$0
+while [ -L "$SELF" ]; do # npm and ~/bin put a symlink on PATH.
+  LINK=$(readlink "$SELF")
+  case "$LINK" in /*) SELF=$LINK ;; *) SELF=$(dirname "$SELF")/$LINK ;; esac
+done
+PPG_ROOT=$(cd "$(dirname "$SELF")" && pwd -P)
+VERSION=0.7.0
+# The pre-v0.7 config with fixed models. Nobody chose it, so init replaces it.
+OLD_DEFAULT_CONFIG=67c39a4da462c4bbd676a4c096875cb2d7f15fed
 note() { printf 'ppg: %s\n' "$*"; }
 die() { note "$*" >&2; exit 1; }
 confirm() { local answer; printf '%s [y/N] ' "$1"; IFS= read -r answer; case "$answer" in y|Y|yes) return 0 ;; *) return 1 ;; esac; }
-has_word() { case " $2 " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 value() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "missing value for $1"; }
-record() { printf '%s %s\n' "$1" "$2" >> "$MANIFEST"; }
+record() { ENTRIES="$ENTRIES$1 $2
+"; }
+meta() { sed -n "s/^meta $1 //p" "$TARGET/kotodute/.ppg-manifest"; }
+resolve_target() { TARGET=$(cd "${TARGET:-$PWD}" && pwd -P); }
+run_node() { command -v node >/dev/null 2>&1 || die 'missing: Node >=22.18'; node --experimental-strip-types --disable-warning=ExperimentalWarning "$PPG_ROOT/bin/models.mjs" "$@"; }
 valid_managed_path() {
   case "$2" in /*|*'..'*|*'//'*) return 1 ;; esac
-  case "$1:$2" in dir:kotodute|file:.pi/*|file:.claude/*|file:.vibe/*|file:.opencode/*) return 0 ;; *) return 1 ;; esac
+  case "$1:$2" in dir:kotodute|file:.pi/?*|file:.claude/?*|file:.vibe/?*|file:.opencode/?*) return 0 ;; *) return 1 ;; esac
 }
 check_parent_links() {
   local p="$TARGET/$1"
@@ -24,212 +31,225 @@ check_parent_links() {
     p=$(dirname "$p")
   done
 }
-copy_into() {
+create() { # Never overwrites: every file belongs to the project once it exists.
+  [ ! -e "$TARGET/$2" ] || return 0
   check_parent_links "$2"
   mkdir -p "$(dirname "$TARGET/$2")"
   cp "$PPG_ROOT/$1" "$TARGET/$2"
+  note "created: $2"
 }
-init_into() { [ -e "$TARGET/$2" ] || copy_into "$1" "$2"; }
-managed() { # Install/update only files owned by this installer, never unrelated settings.
-  local src=$1 dst=$2
-  check_parent_links "$dst"
-  if [ -e "$TARGET/$dst" ]; then
-    if grep -Fxq "file $dst" "$MANIFEST"; then
-      if [ "$UPDATE" = 1 ] && ! cmp -s "$PPG_ROOT/$src" "$TARGET/$dst"; then
-        mkdir -p "$BACKUP/$(dirname "$dst")"
-        cp "$TARGET/$dst" "$BACKUP/$dst"
-        copy_into "$src" "$dst"
-        note "updated: $dst (previous version in $BACKUP)"
-      fi
-    else
-      note "exists, not owned; skipped: $dst"
-    fi
-    return
-  fi
-  copy_into "$src" "$dst"
-  record file "$dst"
+archive() {
+  [ -e "$TARGET/$1" ] || return 0
+  check_parent_links "$1"
+  mkdir -p "$BACKUP/$(dirname "$1")"
+  mv "$TARGET/$1" "$BACKUP/$1"
+  note "retired: $1 (kept in ${BACKUP#"$TARGET"/})"
 }
-exclude_path() { git -C "$TARGET" rev-parse --path-format=absolute --git-path info/exclude; }
-install_state() {
-  check_parent_links kotodute
-  mkdir -p "$TARGET/kotodute/handoff" "$TARGET/kotodute/archive" "$TARGET/kotodute/journals" "$TARGET/kotodute/plans" "$TARGET/kotodute/lily"
-  record dir kotodute
+level_rank() { case "$1" in records) echo 1 ;; light) echo 2 ;; full) echo 3 ;; *) die "level must be records|light|full" ;; esac; }
+records_for() {
+  printf '%s\n' issues.md handoff.md
+  [ "$1" = records ] || printf '%s\n' human-todo.md lily/task.md lily/state.md
+  [ "$1" != full ] || printf '%s\n' run-log.md
+}
+init_records() {
   local f month
-  for f in issues.md handoff.md human-todo.md run-log.md; do init_into "templates/common/$f" "kotodute/$f"; done
+  # With roles, issues.md refers to the journal and human-todo; alone it holds everything.
+  if [ "$LEVEL" = records ]; then create templates/records/issues.md kotodute/issues.md; fi
+  for f in $(records_for "$LEVEL"); do
+    case "$f" in lily/*) create "templates/$f" "kotodute/$f" ;; *) create "templates/common/$f" "kotodute/$f" ;; esac
+  done
+  [ "$LEVEL" != records ] || return 0
   month=$(date +%Y-%m)
   if [ ! -e "$TARGET/kotodute/journals/$month.md" ]; then
-    copy_into templates/common/journal.md "kotodute/journals/$month.md"
-    sed -i.bak "1s/YYYY-MM/$month/" "$TARGET/kotodute/journals/$month.md"
-    rm -f "$TARGET/kotodute/journals/$month.md.bak"
-  fi
-  for f in task.md state.md; do init_into "templates/lily/$f" "kotodute/lily/$f"; done
-  if [ -e "$TARGET/kotodute/lily/motoko-scope.md" ]; then
-    note "legacy solo-takeover scope preserved; v2 requires a new review and grants no inherited authorization"
+    check_parent_links "kotodute/journals/$month.md"
+    mkdir -p "$TARGET/kotodute/journals"
+    sed "1s/YYYY-MM/$month/" "$PPG_ROOT/templates/common/journal.md" > "$TARGET/kotodute/journals/$month.md"
+    note "created: kotodute/journals/$month.md"
   fi
 }
-install_pi() {
-  managed templates/pi/entry.ts .pi/extensions/powerpuff.ts
-  managed templates/pi/powerpuff.json .pi/powerpuff.json
-  local role
-  for role in motoko misato blossom bubbles buttercup lily holo; do
-    managed "templates/pi/skills/$role.md" ".pi/skills/ppg-$role/SKILL.md"
+init_pi() {
+  local cfg=.pi/powerpuff.json main
+  if [ -f "$TARGET/$cfg" ]; then
+    if [ "$(git hash-object --no-filters "$TARGET/$cfg")" = "$OLD_DEFAULT_CONFIG" ] || ! grep -Eq '"version"[[:space:]]*:[[:space:]]*2([^0-9]|$)' "$TARGET/$cfg"; then archive "$cfg"; fi
+  fi
+  # A linked worktree has no local settings of its own yet; take the main checkout's.
+  main=$(main_checkout)
+  if [ ! -e "$TARGET/$cfg" ] && [ "$main" != "$TARGET" ] && [ -f "$main/$cfg" ]; then
+    check_parent_links "$cfg"
+    mkdir -p "$TARGET/.pi"
+    cp "$main/$cfg" "$TARGET/$cfg"
+    note "copied: $cfg from $main"
+  fi
+  create templates/pi/powerpuff.json "$cfg"
+  record file "$cfg"
+  if git -C "$TARGET" ls-files --error-unmatch "$cfg" >/dev/null 2>&1; then note "$cfg is local now but still committed; stop tracking it with: git rm --cached $cfg"; fi
+}
+init_guide() {
+  local f
+  while IFS= read -r f; do
+    note "$(basename "$f") at the project root overlaps kotodute/; merge it there so agents have one place to look"
+  done < <(find "$TARGET" -maxdepth 1 -type f \( -iname 'handoff*.md' -o -iname 'issues.md' \))
+  for f in AGENTS.md CLAUDE.md; do
+    if [ -e "$TARGET/$f" ] || [ -L "$TARGET/$f" ]; then
+      grep -qs kotodute "$TARGET/AGENTS.md" "$TARGET/CLAUDE.md" || note "$f exists, left unchanged; add the handoff section from $PPG_ROOT/templates/records/AGENTS.md"
+      return
+    fi
   done
-  note "Pi: /ppg-advisor (Motoko), /ppg-misato (direct), /ppg-lily (lightweight)"
+  for f in AGENTS.md CLAUDE.md; do create "templates/records/$f" "$f"; done
 }
-install_claude() {
-  managed templates/claude/powerpuff.pending.json .claude/powerpuff.pending.json
-  managed templates/claude/entry.md .claude/commands/ppg.md
-  note "Claude Code: PENDING configuration scaffold only; choose Claude models and native enforcement in Claude Code"
-}
-finalize_clean() {
-  local ex tmp
-  ex=$(exclude_path)
+main_checkout() { dirname "$(git -C "$TARGET" rev-parse --path-format=absolute --git-common-dir)"; }
+exclude_file() { git -C "$TARGET" rev-parse --path-format=absolute --git-path info/exclude; }
+exclude_rest() { if [ -f "$1" ]; then sed '/# >>> ppg/,/# <<< ppg/d' "$1"; fi; }
+finalize_git() { # Records are committed. Settings, the lock and an old in-project clone stay on this machine.
+  local ex text main
+  main=$(main_checkout) # info/exclude is shared by every worktree, so an old clone in either place counts.
+  ex=$(exclude_file)
   mkdir -p "$(dirname "$ex")"
-  tmp=$(mktemp)
-  if [ -f "$ex" ]; then sed '/# >>> ppg/,/# <<< ppg/d' "$ex" > "$tmp"; fi
-  {
-    cat "$tmp"
-    echo '# >>> ppg (managed)'
-    echo '/powerpuff/'
-    echo '/.pi/powerpuff-owner.lock/'
-    while read -r kind p; do
-      case "$kind" in file) printf '/%s\n' "$p" ;; dir) printf '/%s/\n' "$p" ;; esac
-    done < "$TARGET/kotodute/.ppg-manifest"
-    echo '# <<< ppg'
-  } > "$ex"
-  rm -f "$tmp"
-  if [ ! -e "$TARGET/kotodute/.git" ]; then
-    (cd "$TARGET/kotodute" && git init -q && git add -A && git -c user.name=ppg -c user.email=ppg@local commit -qm "ppg attach v$VERSION")
-  fi
+  text=$(
+    exclude_rest "$ex"
+    if [ "$LEVEL" != records ]; then
+      printf '%s\n' '# >>> ppg (managed)' '/.pi/powerpuff.json' '/.pi/powerpuff-owner.lock/'
+      if [ -e "$TARGET/powerpuff/ppg" ] || [ -e "$main/powerpuff/ppg" ]; then echo '/powerpuff/'; fi
+      echo '# <<< ppg'
+    fi
+  )
+  printf '%s\n' "$text" > "$ex"
 }
-cmd_attach() {
-  local TARGET="" HARNESS="" MODE="" YES=0 UPDATE=0 BACKUP oldmode oldh kind p selected
+cmd_init() {
+  local TARGET="" LEVEL="" ENTRIES="" BACKUP oldlevel="" kind p
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      records|light|full) LEVEL=$1; shift ;;
       --target) value "$@"; TARGET=$2; shift 2 ;;
-      --harness) value "$@"; HARNESS=$(printf '%s' "$2" | tr ',' ' '); shift 2 ;;
-      --mode) value "$@"; MODE=$2; shift 2 ;;
-      --girls) value "$@"; note '--girls is deprecated: editions install all role definitions; choose the entry inside the harness'; shift 2 ;;
-      --yes) YES=1; shift ;;
-      --update) UPDATE=1; shift ;;
-      *) die "unknown flag: $1" ;;
+      *) die "unknown argument: $1 (usage: ppg init [records|light|full] [--target DIR])" ;;
     esac
   done
-  TARGET=${TARGET:-$(dirname "$PPG_ROOT")}
-  TARGET=$(cd "$TARGET" && pwd)
-  [ -e "$TARGET/.git" ] || die "target must be a git repository root"
-  [ "$TARGET/powerpuff" = "$PPG_ROOT" ] || die "vendor this checkout at $TARGET/powerpuff"
-  if [ -z "$HARNESS" ]; then
-    if [ "$YES" = 1 ]; then HARNESS=pi
-    else printf 'Edition [pi / claude / pi,claude] (pi): '; IFS= read -r HARNESS; HARNESS=$(printf '%s' "${HARNESS:-pi}" | tr ',' ' '); fi
-  fi
-  for selected in $HARNESS; do case "$selected" in pi|claude) ;; *) die "supported editions: pi, claude (vibe/opencode are legacy reference only)" ;; esac; done
-  [ -n "$HARNESS" ] || die 'choose at least one edition'
-  MODE=${MODE:-clean}
-  case "$MODE" in clean|tracked) ;; *) die "mode must be clean|tracked" ;; esac
+  resolve_target
+  [ -e "$TARGET/.git" ] || die "not a git repository root: $TARGET (run git init first)"
+  [ "$TARGET" != "$PPG_ROOT" ] || die 'this is the framework itself; run ppg init inside a project'
   check_parent_links kotodute/.ppg-manifest
-  oldmode=""; oldh=""
   if [ -f "$TARGET/kotodute/.ppg-manifest" ]; then
-    oldmode=$(sed -n 's/^meta mode //p' "$TARGET/kotodute/.ppg-manifest")
-    oldh=$(sed -n 's/^meta harness //p' "$TARGET/kotodute/.ppg-manifest")
-    [ "$oldmode" = "$MODE" ] || die "installation mode is $oldmode; preserve it with --mode $oldmode (mode migration is manual)"
-    for selected in $oldh; do has_word "$selected" "$HARNESS" || HARNESS="$HARNESS $selected"; done
+    oldlevel=$(meta level); oldlevel=${oldlevel:-full} # Before v0.7 every install was full.
   fi
-  note "attach $VERSION -> $TARGET; editions=$HARNESS; mode=$MODE; update=$UPDATE"
-  [ "$UPDATE" = 0 ] || note '--update replaces owned runtime pointers/config/skills with v2 defaults; backups preserve customizations, state records are never reset'
-  [ "$YES" = 1 ] || confirm 'Install?' || die 'aborted'
-  MANIFEST=$(mktemp)
-  printf 'meta version %s\nmeta mode %s\nmeta harness %s\nmeta girls motoko misato blossom bubbles buttercup lily holo\n' "$VERSION" "$MODE" "$HARNESS" > "$MANIFEST"
-  if [ -f "$TARGET/kotodute/.ppg-manifest" ]; then
+  LEVEL=${LEVEL:-${oldlevel:-records}}
+  if [ -n "$oldlevel" ] && [ "$(level_rank "$LEVEL")" -lt "$(level_rank "$oldlevel")" ]; then die "this project is at level $oldlevel; init only adds"; fi
+  note "init $VERSION -> $TARGET; level=$LEVEL"
+  record dir kotodute
+  BACKUP="$TARGET/kotodute/archive/ppg-upgrade-$(date +%Y%m%d-%H%M%S)-$$"
+  if [ -n "$oldlevel" ]; then
+    while read -r kind p; do # Validate everything before touching anything.
+      case "$kind" in file|dir) valid_managed_path "$kind" "$p" || die "unsafe manifest entry: $kind $p" ;; esac
+    done < "$TARGET/kotodute/.ppg-manifest"
     while read -r kind p; do
-      case "$kind" in file|dir) valid_managed_path "$kind" "$p" || die "unsafe manifest entry: $kind $p"; record "$kind" "$p" ;; esac
+      case "$kind" in file|dir) ;; *) continue ;; esac
+      case "$p" in # Project copies from v0.6 would load the framework twice.
+        .pi/extensions/powerpuff.ts|.pi/skills/ppg-*|.claude/powerpuff.pending.json|.claude/commands/ppg.md) archive "$p" ;;
+        *) record "$kind" "$p" ;;
+      esac
     done < "$TARGET/kotodute/.ppg-manifest"
   fi
-  BACKUP="$TARGET/kotodute/archive/ppg-upgrade-$(date +%Y%m%d-%H%M%S)-$$"
-  install_state
-  has_word pi "$HARNESS" && install_pi
-  has_word claude "$HARNESS" && install_claude
-  # Metadata is current; retain every prior ownership entry across reattach.
-  awk '!seen[$0]++' "$MANIFEST" > "$TARGET/kotodute/.ppg-manifest"
-  if [ "$MODE" = clean ]; then finalize_clean; fi
-  note 'attach complete; run powerpuff/ppg doctor before use'
+  if [ -e "$TARGET/kotodute/.git" ]; then # v0.6 clean mode hid the records in their own repository.
+    archive kotodute/.git
+    note 'kotodute/ was private and is now visible to git; review it before you commit, especially in a public repository'
+  fi
+  create templates/records/gitignore kotodute/.gitignore
+  init_records
+  if [ "$LEVEL" != records ]; then init_pi; fi
+  init_guide
+  printf 'meta version %s\nmeta level %s\n%s' "$VERSION" "$LEVEL" "$ENTRIES" | awk '!seen[$0]++' > "$TARGET/kotodute/.ppg-manifest"
+  finalize_git
+  if [ -e "$TARGET/powerpuff/ppg" ]; then note 'powerpuff/ in this project is no longer used; delete it when you are ready'; fi
+  case "$LEVEL" in
+    light) note 'ready: pi, then /ppg-lily <task>' ;;
+    full) note 'ready: pi, then /ppg-advisor, /ppg-misato or /ppg-lily <task>' ;;
+    *) note 'ready: records only; add roles later with ppg init light|full' ;;
+  esac
 }
 cmd_detach() {
-  local TARGET="$PWD" YES=0 mf kind p ex
+  local TARGET="" YES=0 list kind p ex text
   while [ "$#" -gt 0 ]; do
     case "$1" in --target) value "$@"; TARGET=$2; shift 2 ;; --yes) YES=1; shift ;; *) die "unknown flag: $1" ;; esac
   done
-  TARGET=$(cd "$TARGET" && pwd)
-  mf="$TARGET/kotodute/.ppg-manifest"
-  [ -f "$mf" ] || die 'not attached'
+  resolve_target
+  [ -f "$TARGET/kotodute/.ppg-manifest" ] || die 'not initialized here'
   [ ! -e "$TARGET/.pi/powerpuff-owner.lock" ] || die 'stop the active Pi owner before detach (inspect stale locks manually)'
-  MANIFEST=$(mktemp); cp "$mf" "$MANIFEST"
+  list=$(grep -E '^(file|dir) ' "$TARGET/kotodute/.ppg-manifest") # In memory: the manifest itself is removed.
   while read -r kind p; do
-    case "$kind" in file|dir) valid_managed_path "$kind" "$p" || die "unsafe manifest entry: $kind $p"; note "remove $p" ;; esac
-  done < "$MANIFEST"
-  [ "$YES" = 1 ] || confirm 'Remove ALL kotodute state/history/backups and owned pointers?' || die 'aborted'
+    valid_managed_path "$kind" "$p" || die "unsafe manifest entry: $kind $p"
+    check_parent_links "$p"
+    note "remove $p"
+  done <<< "$list"
+  [ "$YES" = 1 ] || confirm 'Remove ALL kotodute records/history/backups and the files above?' || die 'aborted'
   while read -r kind p; do
     case "$kind" in
-      file) check_parent_links "$(dirname "$p")"; rm -f "$TARGET/$p" ;;
-      dir) check_parent_links "$p"; rm -rf "${TARGET:?}/$p" ;;
+      file) rm -f -- "${TARGET:?}/${p:?}" ;;
+      dir) rm -r -f -- "${TARGET:?}/kotodute" ;; # The only directory a manifest may name.
     esac
-  done < "$MANIFEST"
-  ex=$(exclude_path)
-  if [ -f "$ex" ]; then sed -i.bak '/# >>> ppg/,/# <<< ppg/d' "$ex"; rm -f "$ex.bak"; fi
-  mkdir -p "$(dirname "$ex")"
-  grep -Fxq /powerpuff/ "$ex" 2>/dev/null || printf '\n/powerpuff/\n' >> "$ex"
-  note 'detached; framework clone and unrelated/custom files retained'
+  done <<< "$list"
+  ex=$(exclude_file)
+  if [ -f "$ex" ]; then text=$(exclude_rest "$ex"); printf '%s\n' "$text" > "$ex"; fi
+  note 'detached; AGENTS.md, CLAUDE.md and other project files retained'
+}
+pi_registered() { # Compare real paths: the listed one may be a symlink.
+  local line
+  while read -r line; do
+    case "$line" in /*) [ "$(cd "$line" 2>/dev/null && pwd -P)" != "$PPG_ROOT" ] || return 0 ;; esac
+  done < <(cd "$TARGET" && pi list 2>/dev/null)
+  return 1
 }
 cmd_doctor() {
-  local TARGET="$PWD" ok=1 pending=0 kind p harness f
+  local TARGET="" ok=1 pending=0 kind p level f
   while [ "$#" -gt 0 ]; do case "$1" in --target) value "$@"; TARGET=$2; shift 2 ;; *) die "unknown flag: $1" ;; esac; done
-  TARGET=$(cd "$TARGET" && pwd)
-  [ -f "$TARGET/kotodute/.ppg-manifest" ] || die 'not attached'
-  harness=$(sed -n 's/^meta harness //p' "$TARGET/kotodute/.ppg-manifest")
+  resolve_target
+  [ -f "$TARGET/kotodute/.ppg-manifest" ] || die 'not initialized here; run ppg init'
+  level=$(meta level)
+  if [ -z "$level" ]; then die 'this project uses the old in-project install; run ppg init to migrate it'; fi
+  note "framework $VERSION at $PPG_ROOT; level: $level"
   while read -r kind p; do
     case "$kind" in file|dir)
       valid_managed_path "$kind" "$p" || die "unsafe manifest entry: $kind $p"
       if [ ! -e "$TARGET/$p" ]; then note "missing: $p"; ok=0; fi ;;
     esac
   done < "$TARGET/kotodute/.ppg-manifest"
-  for f in issues.md handoff.md human-todo.md run-log.md "journals/$(date +%Y-%m).md" lily/task.md lily/state.md; do
-    if [ ! -f "$TARGET/kotodute/$f" ]; then note "missing shared record: kotodute/$f"; ok=0; fi
+  for f in $(records_for "$level"); do
+    if [ ! -f "$TARGET/kotodute/$f" ]; then note "missing record: kotodute/$f"; ok=0; fi
   done
-  if has_word pi "$harness"; then
-    if ! command -v node >/dev/null 2>&1; then note 'missing: Node (required by Pi and runtime checks)'; ok=0
-    else
-      node --experimental-strip-types --input-type=module - "$TARGET" "$PPG_ROOT" <<'JS' || ok=0
-import { pathToFileURL } from 'node:url';
-import fs from 'node:fs';
-const [target, framework] = process.argv.slice(2);
-try {
-  const { loadSettings } = await import(pathToFileURL(`${framework}/templates/pi/lib/policy.ts`).href);
-  const config = loadSettings(target);
-  const entry = fs.readFileSync(`${target}/.pi/extensions/powerpuff.ts`, 'utf8');
-  if (!entry.includes('export { default } from "../../powerpuff/templates/pi/extensions/powerpuff.ts"')) throw new Error('stale/custom Pi runtime: review backup and run attach --update');
-  console.log('ppg: Pi config v2 and runtime pointer OK (model availability/auth require pi --list-models)');
-  for (const [role, p] of Object.entries(config.roles)) console.log(`  ${role}: ${p.model} / ${p.thinking}`);
-} catch (e) { console.error(`ppg: ${e.message}`); process.exitCode = 1; }
-JS
-    fi
-    if [ -e "$TARGET/.pi/powerpuff-owner.lock" ]; then note 'owner lock present; do not start another session; if stale, inspect owner.json/PID before removing manually'; fi
+  if [ "$level" != records ]; then
+    run_node show "$TARGET" "$level" || ok=0
+    if ! command -v pi >/dev/null 2>&1; then note 'pi is not installed'; pending=1
+    elif ! pi_registered; then note "not registered in Pi; run: pi install $PPG_ROOT"; pending=1; fi
+    if [ -e "$TARGET/.pi/powerpuff-owner.lock" ]; then note 'owner lock present; if stale, inspect owner.json/PID before removing it manually'; fi
+    if command -v python3 >/dev/null 2>&1; then
+      while IFS= read -r f; do python3 "$PPG_ROOT/templates/common/scripts/koto-check.py" "$f" || ok=0; done < <(find "$TARGET/kotodute" -name '*.koto' -not -path '*/archive/*' -not -path '*/.git/*')
+    else note 'missing: python3 (Koto validation)'; ok=0; fi
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    while IFS= read -r f; do python3 "$PPG_ROOT/templates/common/scripts/koto-check.py" "$f" || ok=0; done < <(find "$TARGET/kotodute" -name '*.koto' -not -path '*/archive/*' -not -path '*/.git/*')
-  else note 'missing: python3 (Koto validation)'; ok=0; fi
-  if has_word claude "$harness"; then note 'Claude Code: PENDING — models, native dispatch and enforcement must be configured in Claude Code'; pending=1; fi
-  if has_word vibe "$harness" || has_word opencode "$harness"; then note 'legacy harness pointers retained; not supported by v0.6'; pending=1; fi
-  if [ "$ok" != 1 ]; then note 'doctor: issues found'; return 1; fi
-  if [ "$pending" = 1 ]; then note 'doctor: installed, but an edition is pending/legacy'; return 2; fi
-  note 'doctor: all offline checks passed; no live model calls were made'
+  if [ "$ok" != 1 ]; then note 'doctor: issues found; ppg init restores missing files'; return 1; fi
+  if [ "$pending" = 1 ]; then note 'doctor: project files OK, Pi setup incomplete'; return 2; fi
+  note 'doctor: all offline checks passed; no model was called'
 }
 usage() {
-  printf '%s\n' 'ppg attach [--target DIR] [--harness pi|claude|pi,claude] [--mode clean|tracked] [--update] [--yes]' \
-    'ppg doctor [--target DIR]  # exits: 0 ready offline, 1 issues, 2 pending Claude/legacy edition' \
-    'ppg detach [--target DIR] [--yes]' \
-    'Pi is primary (GPT + Mistral); Claude Code is a separate Claude-only configuration scaffold.'
+  cat <<'U'
+Once per machine:
+  git clone https://github.com/staryes/powerpuff ~/.local/share/powerpuff
+  npm install -g ~/.local/share/powerpuff      # the ppg command
+  pi install ~/.local/share/powerpuff          # /ppg-* commands in Pi
+In a project (git repository root):
+  ppg init [records|light|full] [--target DIR]
+      records  AGENTS.md, handoff and issues (default)
+      light    + Lily: one agent plans, implements and self-checks
+      full     + Motoko, Misato, Blossom, Bubbles, Buttercup, Holo
+      Run it again with a higher level to add; existing files are never overwritten.
+      Commit AGENTS.md, CLAUDE.md and kotodute/. Settings in .pi/ stay on this machine:
+      after a fresh clone or in a new worktree, run ppg init again.
+  ppg models [--project] [--strong MODEL] [--worker MODEL] [--role NAME=MODEL] [--unset NAME]
+      MODEL is provider/id[:thinking]. Without --project it applies to every project on this machine.
+  ppg doctor [--target DIR]        # exits: 0 ready, 1 issues, 2 Pi setup incomplete
+  ppg detach [--target DIR] [--yes]
+U
 }
 case "${1:-}" in
-  attach) shift; cmd_attach "$@" ;; doctor) shift; cmd_doctor "$@" ;; detach) shift; cmd_detach "$@" ;;
+  init) shift; cmd_init "$@" ;; doctor) shift; cmd_doctor "$@" ;; detach) shift; cmd_detach "$@" ;;
+  models) shift; run_node set "$PWD" "$@" ;;
+  attach) die 'attach was replaced: the framework now lives in your home directory; run ppg init [records|light|full] in the project' ;;
   --version) echo "ppg $VERSION" ;; -h|--help|help|'') usage ;; *) die "unknown command: $1" ;;
 esac

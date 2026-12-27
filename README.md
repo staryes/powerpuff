@@ -1,6 +1,59 @@
 # Powerpuff
 
-以 **Pi coding agent 為主線**的多角色開發流程：GPT 素子負責方向與計畫審查，Mistral 美里與三人組負責規劃及執行。另保留獨立的 **Claude Code 版設定佔位**，該版所有角色限用 Claude 產品，詳細設定待在 Claude Code 完成。
+以 **Pi coding agent 為主線**的多角色開發流程。框架在每台電腦只裝一份，新專案跑一次 `ppg init`，只建立需要的檔案。角色不綁定模型：用你目前在 Pi 選的，或自己指定。
+
+## 快速開始
+
+每台電腦做一次：
+
+```bash
+git clone https://github.com/staryes/powerpuff ~/.local/share/powerpuff
+npm install -g ~/.local/share/powerpuff      # ppg 指令
+pi install ~/.local/share/powerpuff          # Pi 裡的 /ppg-* 指令
+```
+
+每個新專案，在 git repo 根目錄：
+
+```bash
+ppg init          # 只要紀錄檔
+ppg init light    # 加上莉莉
+ppg init full     # 整套角色
+```
+
+| 等級 | 會建立什麼 | 適合 |
+|---|---|---|
+| `records`（預設） | `AGENTS.md`、`CLAUDE.md`、`kotodute/handoff.md`、`kotodute/issues.md` | 任何 AI 都能交接，不需要 Pi |
+| `light` | 再加 `.pi/powerpuff.json`、journal、human-todo、莉莉的任務檔 | 小而低風險的工作，一人規劃、實作、自測 |
+| `full` | 再加 run-log；執行時才建立 `kotodute/plans/` | 要計畫審查與獨立驗證的工作 |
+
+- 之後想升級，用更高的等級再跑一次。已存在的檔案一律不覆寫，也不會自動降級。
+- `AGENTS.md`、`CLAUDE.md` 和 `kotodute/` 要 commit，其他電腦和雲端 AI 才接得下去。`.pi/powerpuff.json` 是這台電腦的設定，會自動排除在版控外。
+- 重新 clone 或新開 git worktree 後，再跑一次 `ppg init`：它記得原本的等級，補回本機檔案。Worktree 會沿用主工作目錄的模型設定。
+- 專案根目錄若已有 handoff 或 issues 檔，會提醒你併進 `kotodute/`，避免 AI 看錯份。
+- 已經有 `AGENTS.md` 或 `CLAUDE.md` 時不會動它，只提醒你補上交接段落。
+- OpenSpec 是選用的，另外用 `openspec init` 安裝。有 `openspec/` 時，需求以它為準。
+- 更新框架：`git -C ~/.local/share/powerpuff pull`，所有專案一起生效；執行中的 Pi 要 `/reload`。
+
+## 模型
+
+不設定也能用：所有角色沿用你啟動角色時 Pi 選的模型。要分開指定時，角色分成兩級：
+
+| 級別 | 角色 |
+|---|---|
+| `strong` | 素子、美里、花花、毛毛、赫蘿 |
+| `worker` | 泡泡、莉莉 |
+
+```bash
+ppg models --strong PROVIDER/MODEL:high --worker PROVIDER/MODEL   # 這台電腦的所有專案
+ppg models --project --worker PROVIDER/MODEL                      # 只有這個專案
+ppg models --project --role buttercup=PROVIDER/MODEL              # 只有這個專案的毛毛
+ppg models --project --unset worker                               # 取消
+```
+
+- 優先順序：專案的角色 → 專案的級別 → 電腦的角色 → 電腦的級別 → Pi 目前的模型。
+- 電腦設定在 `~/.config/powerpuff/models.json`（和框架分開，重裝框架不會動到它），專案設定在 `.pi/powerpuff.json`（次數、時間、費用上限也在這裡）。
+- 啟動角色時會列出每個角色實際用的模型。泡泡和毛毛相同時會提醒，因為同一個模型容易漏掉同樣的盲點。
+- 指定的模型不存在或沒登入會直接報錯，不會偷偷換成別的。
 
 ## 角色與流程
 
@@ -22,39 +75,27 @@
      素子：接收結果／處理升級問題
 ```
 
-| 角色 | Pi 預設後端 | 權責 |
-|---|---|---|
-| 素子 Motoko | `openai-codex/gpt-6-astra` / high | 主要對話入口、方向、計畫審查；不親自實作 |
-| 美里 Misato | `mistral/mistral-medium-3.5` / high | 跨任務拆分、排程、執行與退件編排 |
-| 花花 Blossom | 同上 | 單一任務的精確契約與驗證標準；能挑戰切分 |
-| 泡泡 Bubbles | 同上 | 契約內實作與自測 |
-| 毛毛 Buttercup | 同上 | 獨立驗證、typed findings，不修補產品 |
-| 莉莉 Lily | 同上 | 使用者選擇的低風險小任務，一人規劃／實作／自測，不能派工 |
-| 赫蘿 Holo | `openai-codex/gpt-6-astra` / high | 素子按需叫用的商業顧問，無核准權 |
+| 角色 | 權責 |
+|---|---|
+| 素子 Motoko | 主要對話入口、方向、計畫審查；不親自實作 |
+| 美里 Misato | 跨任務拆分、排程、執行與退件編排 |
+| 花花 Blossom | 單一任務的精確契約與驗證標準；能挑戰切分 |
+| 泡泡 Bubbles | 契約內實作與自測 |
+| 毛毛 Buttercup | 獨立驗證、typed findings，不修補產品 |
+| 莉莉 Lily | 使用者選擇的低風險小任務，一人規劃／實作／自測，不能派工 |
+| 赫蘿 Holo | 素子按需叫用的商業顧問，無核准權 |
 
-這是模型設定，不是能力保證。修改 `.pi/powerpuff.json` 可調整各角色 profile 與預算；模型不存在或未設定認證會明確失敗，不 fallback。Thinking 仍受模型/provider 能力限制。
+## 在 Pi 使用
 
-## Pi Quick Start
+需求：Git、Bash、Node >=22.18、Python 3、支援 project trust / extensions 的 Pi。用 `ppg doctor` 檢查，用 `pi --approve` 啟動。
 
-需求：Git、Bash、Python 3、Node >=22.18、目前支援 project trust / extensions 的 Pi。離線 guard 測試另外需要 jq。安裝不需要 `npm install`。
-
-```bash
-cd /path/to/project
-git clone <this-repo> powerpuff
-./powerpuff/ppg attach --harness pi --mode clean --yes
-./powerpuff/ppg doctor
-pi --list-models astra
-pi --list-models mistral-medium-3.5
-pi --approve
-```
-
-在 Pi：
+素子入口（`full`）：
 
 ```text
 /ppg-advisor 討論並實作這個任務（也可以附 OpenSpec change id）
 ```
 
-`/ppg-advisor` 切換主 session 至素子；她派出 Mistral 美里，後者可再派花花／泡泡／毛毛。每個 child 是獨立 Pi process。工具層只允許固定派遣樹，不能靠自填 requester 冒充角色。
+`/ppg-advisor` 切換主 session 至素子；她派出美里，後者可再派花花／泡泡／毛毛。每個 child 是獨立 Pi process。工具層只允許固定派遣樹，不能靠自填 requester 冒充角色。
 
 派工前素子會先 grill 你（[templates/common/grill.md](templates/common/grill.md)）：每輪把當下問得出來、且會改變計畫的決定一次問完，每題附她的建議答案；查得到的事實她自己查，不問你。沒有待決定的事就不問。你隨時可以說「夠了」，剩下沒決定的會以 Assumptions 寫進 `brief.md`，而不是留在她腦中。
 
@@ -66,7 +107,7 @@ pi --approve
 /ppg-misato 依這份已確認的需求規劃並執行
 ```
 
-美里整合花花契約後，仍須經 `powerpuff_submit_plan` 叫出獨立 GPT 素子審查；美里不能自行放行。
+美里整合花花契約後，仍須經 `powerpuff_submit_plan` 叫出獨立的素子審查；美里不能自行放行。
 
 #### Headless（給 supervisor 用）
 
@@ -81,7 +122,7 @@ prompt 本身就是任務（`pi -p "/ppg-misato …"` 不行：print mode 在指
 - 入口失敗（模型不存在、owner lock 被占）時 fail closed：prompt 不會被當成一般 Pi turn 執行。
 - 不 commit、不勾 checklist；成果留在工作目錄等人看。
 
-要平行跑多個批次，就各開一個 git worktree 並在裡面 `ppg attach`（clone 要複製，不能 symlink）。Emacs 的 `yuri-agent-spawn` 用 `ppg-misato` profile 就是這樣做的。
+要平行跑多個批次，就各開一個 git worktree，並在裡面跑一次 `ppg init`。
 
 ### 莉莉輕量入口
 
@@ -108,14 +149,14 @@ Pi 會顯示整份 task 請你確認，再捕捉不可自行擴張的檔案／�
 
 一個專案同時只有一個 Powerpuff entry owner。Root session 持有 `.pi/powerpuff-owner.lock`，防止另一個 Powerpuff session 同時接管。正常 shutdown/reload 會釋放；強制終止留下的 stale lock 必須先檢查 `owner.json` 的 PID 再人工移除。
 
-Skill 是角色說明，**單獨 `/skill:ppg-*` 不會啟用權限防護**。必須使用上述入口命令。`/ppg-stop` 會恢復普通 Pi 工具；它是退出工作流，不是受限 agent 可用的逃生工具。
+權限防護只在上述入口命令啟動後生效。`/ppg-stop` 會恢復普通 Pi 工具和你原本的模型；它是退出工作流，不是受限 agent 可用的逃生工具。
 
 ## 計畫審查與執行
 
 - `kotodute/plans/<batch>/plan.json`：美里擁有，task id、goal、lane、dependsOn，拓樸排序。
 - `tasks/<id>/scope.md`：花花擁有，明確 I/O、驗證、allowed/denied paths、executor/reviewer commands。
 - 素子 `powerpuff_inspect_plan` → 閱讀每份契約 → `powerpuff_decide`。
-- 大象與金魚：素子聽過整段對話（大象），看不出文件漏寫了什麼。`powerpuff_inspect_plan` 會先派出一個沒看過對話的獨立素子（金魚），只讀 brief／plan／scope 並回報下游得用猜的地方。金魚的結論是證據不是核准：素子仍須自己裁決，但只能用文件回應；答案只存在於對話裡，就代表該補進 `brief.md` 後重審。每次 inspect 多一次 GPT child 呼叫，金魚失敗則無法核准。
+- 大象與金魚：素子聽過整段對話（大象），看不出文件漏寫了什麼。`powerpuff_inspect_plan` 會先派出一個沒看過對話的獨立素子（金魚），只讀 brief／plan／scope 並回報下游得用猜的地方。金魚的結論是證據不是核准：素子仍須自己裁決，但只能用文件回應；答案只存在於對話裡，就代表該補進 `brief.md` 後重審。每次 inspect 多一次 child 呼叫，金魚失敗則無法核准。
 - Runtime 綁定 brief／plan／scope 的 SHA-256；變更後必須重審。`review.json` 是稽核紀錄，不是可重播的權限 token。
 - `powerpuff_finish` 產生角色 Koto 與結構化結果。只有毛毛的 approved receipt 能完成正式任務；美里不能自報取代它。
 - `implementation` 在契約內重試；`contract`、`requirement`、`architecture-security`、`human-only` 必須停止並回到正確 owner。
@@ -124,48 +165,32 @@ Skill 是角色說明，**單獨 `/skill:ppg-*` 不會啟用權限防護**。必
 
 Reload/restart/owner switch 後只恢復 planning 身份，**不恢復執行核准**。歷史 Markdown 或舊 Lily state 不能授權。
 
-## 安裝、更新與工作區
+## 專案裡的檔案
 
 ```text
 project/
-├── powerpuff/                  # 框架 checkout
-├── kotodute/                   # 狀態，不被更新覆寫
-│   ├── issues.md / handoff.md / human-todo.md / run-log.md
-│   ├── journals/YYYY-MM.md
-│   ├── plans/<batch>/          # brief、plan、review、tasks/*/scope 與 Koto
-│   └── lily/                  # task、state、handoff.koto
-└── .pi/
-    ├── extensions/powerpuff.ts # 薄 re-export 指標
-    ├── powerpuff.json          # models / limits
-    └── skills/ppg-*/SKILL.md
+├── AGENTS.md / CLAUDE.md       # 交接規則；建立後就是你的
+├── kotodute/                   # 交接與紀錄，commit
+│   ├── .gitignore                                # 排除 lily/、archive/、*.koto
+│   ├── issues.md / handoff.md                    # records 起
+│   ├── human-todo.md / journals/YYYY-MM.md       # light 起
+│   ├── lily/                                     # light 起：暫存的 task、state（不進版控）
+│   ├── run-log.md                                # full
+│   └── plans/<batch>/                            # full：brief、plan、review、tasks/*/scope 與 Koto
+└── .pi/powerpuff.json          # light 起：模型與上限，只留在這台電腦
 ```
 
-- **clean**（預設）：kotodute 是巢狀 Git repo，工作區與指標寫入外層 `.git/info/exclude`。
-- **tracked**：工作區／指標由團隊自行版控；`powerpuff/` clone 仍建議自行 exclude。
-- 重複 attach 保留 state 與所有既有 ownership，更新 clean excludes；不覆蓋使用者自有檔案。
-- 同一安裝的 clean/tracked 切換需人工遷移，安裝器不會偷偷改模式。
+`ppg doctor` exit code：`0` 檢查通過、`1` 有問題、`2` 專案檔案正常但 Pi 還沒設定好。
 
-```bash
-git -C powerpuff pull
-# 第一次從 v0.5 升級，或需要重設受管理的 config / skills：
-./powerpuff/ppg attach --harness pi --mode clean --update --yes
-```
+`ppg detach` 會刪除整個 `kotodute/`（含歷史）和 `.pi/powerpuff.json`，執行前自行保存需要的紀錄；`AGENTS.md`、`CLAUDE.md` 保留。
 
-`--update` 將**受管理**的指標、模型設定、skills 換成新版預設；舊版先備份到 `kotodute/archive/ppg-upgrade-*/`，自訂模型/預算需人工合併回來。舊 manifest 未記錄的檔案不會被擅自接管，doctor 會提示 stale/custom runtime。新版薄指標讓後續 runtime 修補隨 framework pull 生效，Pi 需 `/reload`。
+### 從 v0.6 升級
 
-`detach` 會刪除整個 kotodute（含歷史與升級備份）和受管理指標，執行前自行保存需要的紀錄；框架 clone 與非受管理檔案保留。
+以前每個專案都放一份 `powerpuff/`。電腦裝好新版後，在舊專案跑 `ppg init`：舊的 `.pi` 指標和 skills 會移到 `kotodute/archive/`，紀錄和你改過的模型保留，沒改過的預設模型設定會換成新版。以前用 clean 模式的專案，`kotodute/` 會變成 git 看得到，舊的私有歷史移到 `kotodute/archive/`；commit 前先看過內容，公開 repo 尤其要注意。之後就可以刪掉專案裡的 `powerpuff/`。`ppg attach` 已移除。
 
-## Claude Code 版：暫時標記
+## Claude Code 版：尚未完成
 
-```bash
-./powerpuff/ppg attach --harness claude --mode clean --yes
-```
-
-只安裝 `.claude/powerpuff.pending.json` 與 `/ppg` 設定入口。所有角色限用 **Claude Code / Claude 產品**，沒有 GPT/Mistral 或 Pi fallback。
-
-**尚未提供角色模型對應、原生 dispatch、核准與 enforcement。**待你在 Claude Code 裡完成。詳見 [templates/claude/README.md](templates/claude/README.md)。舊 Claude/Vibe/OpenCode 範例保留供參考，不是新版可用後端。
-
-`ppg doctor` exit code：`0` 離線檢查通過、`1` 有問題、`2` 含 Claude 待設定／legacy edition；不把 pending 宣稱為 ready。
+角色流程目前只能在 Pi 執行。Claude Code 可以用 `records` 等級的紀錄檔交接，但沒有角色派工、核准與權限防護。設計草稿在 [templates/claude/README.md](templates/claude/README.md)，`ppg init` 不會安裝它。
 
 ## 安全與測試
 

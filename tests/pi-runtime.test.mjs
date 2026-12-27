@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import * as policy from '../templates/pi/lib/policy.ts';
+process.env.XDG_CONFIG_HOME = '/nonexistent-ppg-config'; // Never read the developer's own bindings.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = fs.readFileSync(path.join(ROOT, 'templates/pi/extensions/powerpuff.ts'), 'utf8');
 const js = stripTypeScriptTypes(source.replace(/^import[\s\S]*?;\n/gm, '').replace('export default function', 'function')) + '\nglobalThis.extension = powerpuffExtension;';
@@ -33,13 +34,14 @@ async function harness(root, options = {}) {
   const api = {
     on: (name, fn) => events.set(name, fn), registerTool: tool => tools.set(tool.name, tool), registerCommand: (name, command) => commands.set(name, command),
     getActiveTools: () => activeTools, setActiveTools: tools => { activeTools = tools; },
-    setModel: async () => true, setThinkingLevel: () => {}, sendUserMessage: text => sent.push(text),
+    setModel: async model => { ctx.model = model; return true; }, getThinkingLevel: () => 'low', setThinkingLevel: () => {}, sendUserMessage: text => sent.push(text),
     registerFlag: () => {}, getFlag: name => options.flags?.[name],
     appendEntry: (customType, data) => entries.push({ type: 'custom', customType, data }),
   };
   const ctx = { cwd: root, hasUI: true, isIdle: () => true, sessionManager: { getBranch: () => entries },
     ui: { notify: text => notes.push(text), confirm: async () => options.confirm !== false },
-    modelRegistry: { find: () => options.missingModel ? undefined : {}, hasConfiguredAuth: () => !options.missingAuth },
+    model: 'model' in options ? options.model : { provider: 'session', id: 'model' },
+    modelRegistry: { find: (provider, id) => options.missingModel ? undefined : { provider, id }, hasConfiguredAuth: () => !options.missingAuth },
   };
   const context = vm.createContext({ ...policy, fs, path, randomUUID, console: { error: text => notes.push(text) },
     Type: new Proxy({}, { get: () => () => ({}) }),
@@ -170,7 +172,7 @@ test('Misato enforces dependency order, review cycles and batch completion', asy
     { id: 'one', goal: 'one', lane: 'full', dependsOn: [] },
     { id: 'two', goal: 'two', lane: 'full', dependsOn: ['one'] },
   ]);
-  const h = await harness(root, { child: { root, role: 'misato', phase: 'execute', depth: 1, batch: 'batch', snapshot: policy.snapshotPlan(root, 'batch') } });
+  const h = await harness(root, { child: { root, role: 'misato', phase: 'execute', depth: 1, batch: 'batch', inherit: { model: 'session/model' }, snapshot: policy.snapshotPlan(root, 'batch') } });
   assert.equal(h.commands.size, 0);
   await assert.rejects(h.tool('powerpuff_finish', receipt('completed')), /All tasks/);
   await assert.rejects(h.tool('powerpuff_dispatch', { role: 'bubbles', phase: 'execute', taskId: 'two', task: 'run' }), /Dependencies/);
@@ -218,4 +220,42 @@ test('invalid child identity fails closed; leaves have no entry/dispatch authori
   const leaf = await harness(root, { child: { root, role: 'blossom', phase: 'plan', depth: 2, batch: 'batch', taskId: 'one' } });
   assert.equal(leaf.commands.size, 0);
   await assert.rejects(leaf.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'escape' }), /Forbidden/);
+});
+
+test('children inherit the model the user had, a bound entry gives it back, and the roster is announced', async t => {
+  const root = setup(t);
+  const file = path.join(root, '.pi/powerpuff.json'), config = JSON.parse(fs.readFileSync(file));
+  fs.writeFileSync(file, JSON.stringify({ ...config, tiers: { strong: { model: 'big/one' } } }));
+  const h = await harness(root); t.after(h.stop);
+  await h.command('ppg-advisor', 'fixture');
+  assert.equal(h.ctx.model.provider, 'big');
+  assert.match(h.notes.at(-1), /misato.* = big\/one; bubbles = session\/model \(session\)/);
+  await h.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
+  assert.deepEqual({ ...h.launches[0].inherit }, { model: 'session/model', thinking: 'low' });
+  await h.stop();
+  const restored = await harness(root, { entries: h.entries, model: { provider: 'big', id: 'one' } }); t.after(restored.stop);
+  await restored.tool('powerpuff_dispatch', { role: 'misato', phase: 'plan', task: 'plan' });
+  assert.equal(restored.launches[0].inherit.model, 'session/model', 'reload keeps the original session model');
+  await restored.command('ppg-stop');
+  assert.equal(restored.ctx.model.provider, 'session');
+  await restored.command('ppg-lily', 'fixture');
+  assert.ok(!restored.notes.at(-1).includes('review may miss'));
+});
+test('no model, no project setup and the light level each stop with an actionable message', async t => {
+  const root = setup(t), h = await harness(root, { model: undefined });
+  await h.command('ppg-lily', 'fixture');
+  assert.match(h.notes.at(-1), /No model for lily/);
+  fs.mkdirSync(path.join(root, 'kotodute'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'kotodute/.ppg-manifest'), 'meta level light\n');
+  const light = await harness(root); t.after(light.stop);
+  await light.command('ppg-advisor', 'fixture');
+  assert.match(light.notes.at(-1), /ppg init full/);
+  await light.command('ppg-lily', 'fixture');
+  assert.match(light.notes.at(-1), /^lily: Lily planning/);
+  await light.stop();
+  fs.rmSync(path.join(root, '.pi'), { recursive: true });
+  const bare = await harness(root);
+  await bare.command('ppg-lily', 'fixture');
+  assert.match(bare.notes.at(-1), /not set up in this project/);
+  assert.equal(fs.existsSync(path.join(root, '.pi')), false);
 });

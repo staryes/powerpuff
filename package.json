@@ -1,10 +1,20 @@
 {
   "name": "powerpuff-workflow",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.18.0" },
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
     "test": "bash -n ppg templates/enforcement/powerpuff-guard.sh && python3 tests/enforcement-contract.py && python3 tests/record-contract.py && node --experimental-strip-types --test tests/pi-*.test.mjs"
+  },
+  "bin": {
+    "ppg": "ppg"
+  },
+  "pi": {
+    "extensions": [
+      "./templates/pi/extensions/powerpuff.ts"
+    ]
   }
 }

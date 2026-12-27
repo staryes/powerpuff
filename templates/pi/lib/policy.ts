@@ -1,14 +1,27 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+// The framework is installed once per machine, outside the project it works on.
+export const FRAMEWORK = fs.realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
 
 export const ROLES = ["motoko", "misato", "blossom", "bubbles", "buttercup", "lily", "holo"] as const;
 export type Role = typeof ROLES[number];
 export type Phase = "plan" | "execute" | "review" | "advice";
-export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type Thinking = typeof THINKING[number];
+export interface Profile { model: string; thinking?: Thinking }
+// The framework names the grade each role needs; which model that is belongs to the machine.
+export const TIERS = ["strong", "worker"] as const;
+export type Tier = typeof TIERS[number];
+export const ROLE_TIER: Record<Role, Tier> = {
+  motoko: "strong", misato: "strong", blossom: "strong", buttercup: "strong", holo: "strong", bubbles: "worker", lily: "worker",
+};
 export interface Settings {
   version: 2;
-  roles: Record<Role, { model: string; thinking: Thinking }>;
+  roles: Partial<Record<Role, Profile>>; // Resolved bindings; an absent role inherits the session model.
   limits: { maxChildCalls: number; maxReviewCycles: number; timeoutSeconds: number; maxTurns: number; maxCostUsd: number };
 }
 export interface Task { id: string; goal: string; lane: "direct" | "fast" | "full"; dependsOn: string[] }
@@ -17,7 +30,7 @@ export interface Contract { allowed: string[]; denied: string[]; commands: strin
 export interface Snapshot { batch: string; plan: Plan; contracts: Record<string, Contract>; hashes: Record<string, string>; digest: string }
 export interface Identity {
   root: string; role: Role; phase: Phase; depth: number; batch?: string; taskId?: string;
-  snapshot?: Snapshot; lily?: { contract: Contract; hash: string };
+  snapshot?: Snapshot; inherit?: Profile; lily?: { contract: Contract; hash: string };
 }
 export type FindingType = "implementation" | "contract" | "requirement" | "architecture-security" | "human-only";
 export interface Receipt {
@@ -152,18 +165,55 @@ export function snapshotPlan(root: string, batch: string): Snapshot {
 export function assertSnapshot(root: string, snapshot: Snapshot): void {
   for (const [rel, digest] of Object.entries(snapshot.hashes)) if (hash(readProject(root, rel)) !== digest) throw new Error(`Reviewed plan changed; re-plan and re-review: ${rel}`);
 }
-export function loadSettings(root: string): Settings {
-  const value = JSON.parse(readProject(root, ".pi/powerpuff.json")) as Settings;
-  if (value?.version !== 2) throw new Error("Expected Powerpuff config version 2; migrate .pi/powerpuff.json");
+export function checkProfile(value: any, label: string): Profile {
+  if (!value || typeof value.model !== "string" || !/^[^/\s]+\/[^\s]+$/.test(value.model) || (value.thinking !== undefined && !THINKING.includes(value.thinking))) throw new Error(`Invalid model profile: ${label}; expected {"model": "provider/id", "thinking"?: "${THINKING.join("|")}"}`);
+  return { model: value.model, ...(value.thinking ? { thinking: value.thinking } : {}) };
+}
+// Unknown names are errors: a typo must not silently fall through to the session model.
+function profiles<T extends string>(value: any, names: readonly T[], label: string): Partial<Record<T, Profile>> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Expected an object: ${label}`);
+  const result: Partial<Record<T, Profile>> = {};
+  for (const [name, profile] of Object.entries(value)) {
+    if (!names.includes(name as T)) throw new Error(`Unknown name in ${label}: ${name}`);
+    result[name as T] = checkProfile(profile, `${label}.${name}`);
+  }
+  return result;
+}
+export const modelsFile = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "powerpuff/models.json");
+export function loadModels(file = modelsFile()): { tiers: Partial<Record<Tier, Profile>>; roles: Partial<Record<Role, Profile>> } {
+  let text: string;
+  try { text = fs.readFileSync(file, "utf8"); } catch (error: any) { if (error.code === "ENOENT") return { tiers: {}, roles: {} }; throw error; }
+  let value: any;
+  try { value = JSON.parse(text); } catch (error: any) { throw new Error(`Invalid JSON in ${file}: ${error.message}`); }
+  if (value?.version !== 1) throw new Error(`Expected version 1 in ${file}`);
+  return { tiers: profiles(value.tiers, TIERS, `${file} tiers`), roles: profiles(value.roles, ROLES, `${file} roles`) };
+}
+export function profileFor(settings: Settings, role: Role, inherit?: Profile): Profile {
+  const profile = settings.roles[role] || inherit;
+  if (!profile) throw new Error(`No model for ${role}: choose one with /model or bind it with ppg models`);
+  return profile;
+}
+// Installs older than v0.7 have no level and always had every role.
+export function installedLevel(root: string): string {
+  try { return /^meta level (\S+)$/m.exec(readProject(root, "kotodute/.ppg-manifest"))?.[1] || "full"; } catch { return "full"; }
+}
+// Binding order: project role, project tier, machine role, machine tier, then the session model (absent here).
+export function loadSettings(root: string, models = loadModels()): Settings {
+  const value = JSON.parse(readProject(root, ".pi/powerpuff.json"));
+  if (value?.version !== 2) throw new Error("Expected Powerpuff config version 2; run ppg init to migrate .pi/powerpuff.json");
+  const pinned = profiles(value.roles, ROLES, ".pi/powerpuff.json roles");
+  const tiers = profiles(value.tiers, TIERS, ".pi/powerpuff.json tiers");
+  const roles: Settings["roles"] = {};
   for (const role of ROLES) {
-    const p = value.roles?.[role];
-    if (!p || !/^[^/\s]+\/[^\s]+$/.test(p.model) || !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(p.thinking)) throw new Error(`Invalid/missing model profile: ${role}`);
+    const profile = pinned[role] || tiers[ROLE_TIER[role]] || models.roles[role] || models.tiers[ROLE_TIER[role]];
+    if (profile) roles[role] = profile;
   }
   for (const key of ["maxChildCalls", "maxReviewCycles", "timeoutSeconds", "maxTurns", "maxCostUsd"] as const) {
     if (!Number.isFinite(value.limits?.[key]) || value.limits[key] <= 0) throw new Error(`Invalid limit: ${key}`);
     if (key !== "maxCostUsd" && !Number.isInteger(value.limits[key])) throw new Error(`Integer limit required: ${key}`);
   }
-  return value;
+  return { version: 2, roles, limits: value.limits };
 }
 export function sharedRecord(rel: string): boolean {
   const now = new Date();
@@ -199,6 +249,13 @@ function contractWrite(contract: Contract, rel: string, reviewer = false): boole
   if (contract.denied.some(p => pathMatches(p, rel))) return false;
   return (reviewer ? contract.reviewerPaths : contract.allowed).some(p => pathMatches(p, rel));
 }
+// Role instructions cite shared templates. Read-only, and only the framework's own documents.
+function frameworkDoc(input: unknown): boolean {
+  if (typeof input !== "string" || !path.isAbsolute(input)) return false;
+  let real: string;
+  try { real = fs.realpathSync(input); } catch { return false; }
+  return ["templates", "personas", "docs"].some(dir => real.startsWith(path.join(FRAMEWORK, dir) + path.sep));
+}
 export function guard(id: Identity, tool: string, input: Record<string, any>): string | undefined {
   if (id.snapshot && id.phase === "execute") assertSnapshot(id.root, id.snapshot);
   if (id.lily && hash(readProject(id.root, "kotodute/lily/task.md")) !== id.lily.hash) return "Lily's approved task changed; user must approve again";
@@ -212,6 +269,7 @@ export function guard(id: Identity, tool: string, input: Record<string, any>): s
     if (!commands?.includes(command)) return "Command is not in the immutable exact-command allowlist";
     return;
   }
+  if (tool === "read" && frameworkDoc(input.path ?? input.file_path)) return;
   if (["read", "grep", "find", "ls", "write", "edit"].includes(tool)) {
     const rel = relativePath(id.root, input.path ?? input.file_path ?? ".", ["find", "ls", "grep"].includes(tool));
     if (secretPath(rel)) return `Secret path: ${rel}`;

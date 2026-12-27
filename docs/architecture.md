@@ -35,14 +35,14 @@ A goldfish shares Motoko's model, so it removes context blind spots, not model b
 ## Runtime topology
 
 ```text
-Motoko root (GPT) -> Misato child (Mistral) -> Blossom / Bubbles / Buttercup leaf (Mistral)
-                 -> Motoko goldfish leaf (GPT, inside every plan inspect)
-                 -> Holo advisory leaf (GPT, optional)
+Motoko root -> Misato child -> Blossom / Bubbles / Buttercup leaf
+            -> Motoko goldfish leaf (inside every plan inspect)
+            -> Holo advisory leaf (optional)
 
-Direct Misato root (Mistral) -> Blossom / Bubbles / Buttercup leaf
-                            -> Motoko reviewer leaf (GPT, before execution)
+Direct Misato root -> Blossom / Bubbles / Buttercup leaf
+                   -> Motoko reviewer leaf (before execution)
 
-User-selected Lily root (Mistral) -> no children
+User-selected Lily root -> no children
 ```
 
 Identity is runtime-owned, not a caller-supplied `requester` parameter. Maximum depth is 2, leaves cannot register user commands or delegate. Children explicitly load only the framework extension and role tool allowlist. Provider/model configuration is separate from authority.
@@ -81,8 +81,10 @@ Only the depth-0 serialized entry owner writes shared `issues.md`, monthly journ
 
 ## Editions
 
-Pi profiles: GPT-6 Astra for Motoko/Holo, Mistral Medium 3.5 for Misato/trio/Lily. Model availability/auth are checked at activation/dispatch; no hidden fallback. Role skills are explanations, not runtime activation.
+The framework is one checkout per machine, loaded as a Pi package. A project holds its records in `kotodute/`, which are committed so any agent or machine can continue, and machine-local settings in `.pi/powerpuff.json`, which are not. Koto receipts, Lily's scratch files and archives are ignored too. `ppg init` creates all of it, never overwrites, and restores the local part after a clone. Commands exist in every Pi session but start only in an initialized project, and role tools stay inactive until then.
 
-Claude Code edition shares these responsibilities but must use Claude Code and Claude products for every role. It currently contains only a pending configuration scaffold. Models, native subagents, guards and review/owner gates will be configured and tested in Claude Code. No claim of parity until then.
+No model is shipped. `ROLE_TIER` in `policy.ts` names the grade each role needs (strong/worker); bindings resolve project role, project tier, machine role, machine tier, then the model the user had selected when starting the entry. That session model travels to children as `inherit` in the runtime identity and is saved for reload, so an unbound worker never picks up its parent's bound model. The entry announces the resolved roster. A bound model that is missing or unauthenticated is an error; unknown role or tier names are errors too.
+
+Claude Code edition shares these responsibilities but must use Claude Code and Claude products for every role. It currently contains only a design scaffold, which `ppg init` does not install. Models, native subagents, guards and review/owner gates will be configured and tested in Claude Code. No claim of parity until then.
 
 Vibe/OpenCode and v0.5 Claude hook/command templates are preserved historical references, no longer active installation targets.
